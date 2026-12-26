@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>むにゅスライム</title>
+<meta name="claude:search" content="ふたつのやわらかいスライムを両手で鷲掴みして、潰したり伸ばしたりできる物理トイ。Meta QuestのWebXR（VR・パススルーMR、ハンドトラッキング、コントローラー）とマウス・タッチに対応。黄色い部屋の丸テーブルにくっついた、肌色の顔つきスライムが2匹いる。スクイーズ、slime, squishy, soft body toy.">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#f3bd4e;color:#3b1f3a;font:700 16px/1.5 "Zen Maru Gothic","Hiragino Maru Gothic ProN","BIZ UDPGothic",sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+header{position:fixed;top:16px;left:20px;right:20px;pointer-events:none}
+h1{margin:0;font-size:clamp(28px,5vw,44px);line-height:1.1;font-weight:900}
+p{margin:6px 0 0;max-width:34em}
+nav{position:fixed;left:16px;right:16px;bottom:18px;display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+button{min-height:48px;padding:0 20px;border:0;border-radius:24px;font:inherit;background:#fff6df;color:#3b1f3a;cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+button.xr{background:#3b1f3a;color:#fff6df}
+button:active{transform:scale(.96)}
+button:focus-visible{outline:3px solid #d02f63;outline-offset:3px}
+[hidden]{display:none!important}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@700;900&display=swap">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js"}}</script>
+</head><body>
+<header><h1>むにゅスライム</h1><p id="msg">読み込み中…</p></header>
+<nav>
+<button id="vr" class="xr" hidden>VRで遊ぶ</button>
+<button id="ar" class="xr" hidden>自分の部屋に出す</button>
+<button id="both">両手で鷲掴み（長押し）</button>
+<button id="reset">元に戻す</button>
+<button id="snd" aria-pressed="true">音: オン</button>
+</nav>
+<script type="module">
+import * as THREE from 'three';
+const V=THREE.Vector3,Q=THREE.Quaternion,$=i=>document.getElementById(i);
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+
+/* ===== 調整用の値 ===== */
+const CFG={
+  radius:.085,      // スライムの半径 (m)
+  gravity:6,
+  shape:.026,       // 元の形に戻る強さ。小さいほどとろとろ
+  edge:.16,         // 表面の張り
+  volume:.9,        // 体積を保つ強さ。大きいほど指の間からはみ出す
+  damping:.988,
+  stick:true,       // 底をテーブルにくっつける（falseで持ち上げ・投げができる）
+  maxStretch:.34,   // これ以上引っ張ると手から抜ける (m)
+  substeps:3, iterations:3
+};
+const TOP=.75, TABLE_R=.33;           // テーブルの高さと半径
+const HEAD=new V(0,1.12,.45);          // XR開始時の頭の位置
+
+/* ===== 画面 ===== */
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.xr.enabled=true; renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.NoToneMapping;
+document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(42,1,.02,30);
+const room=new THREE.Group(); scene.add(room);
+{ // 部屋
+  const dome=new THREE.Mesh(new THREE.SphereGeometry(8,32,20),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,
+    vertexShader:'varying vec3 p;void main(){p=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader:'varying vec3 p;void main(){vec3 a=vec3(.86,.50,.20),b=vec3(.95,.72,.29),c=vec3(.98,.84,.53);vec3 k=mix(a,b,smoothstep(-.6,.05,p.y));gl_FragColor=vec4(mix(k,c,smoothstep(.0,.8,p.y)),1.);}'}));
+  dome.position.y=1; room.add(dome);
+}
+const floor=new THREE.Mesh(new THREE.CircleGeometry(3,48),new THREE.MeshBasicMaterial({color:0xe39a45,transparent:true,opacity:.55}));
+floor.rotation.x=-Math.PI/2; room.add(floor);
+const lathe=(pts,c)=>{const m=new THREE.Mesh(new THREE.LatheGeometry(pts.map(p=>new THREE.Vector2(...p)),64),new THREE.MeshStandardMaterial({color:c,roughness:.6}));m.receiveShadow=true;return m};
+const top=lathe([[0,TOP-.03],[TABLE_R-.015,TOP-.03],[TABLE_R,TOP-.02],[TABLE_R,TOP-.008],[TABLE_R-.008,TOP],[0,TOP]],0xd9b98e);
+scene.add(top);
+room.add(lathe([[.05,-1.5],[.05,TOP-.12],[.1,TOP-.03]],0x7b3f61));
+scene.add(new THREE.HemisphereLight(0xfff4e0,0xd98b5a,1.5));
+const sun=new THREE.DirectionalLight(0xffffff,2.2); sun.position.set(-.5,2,.7); sun.target.position.set(0,TOP,0);
+sun.castShadow=true; sun.shadow.mapSize.set(1024,1024); sun.shadow.radius=5; sun.shadow.bias=-.0015; sun.shadow.normalBias=.004;
+Object.assign(sun.shadow.camera,{left:-.5,right:.5,top:.5,bottom:-.5,near:.3,far:3}); scene.add(sun,sun.target);
+{ // つやの映り込み用の環境
+  const e=new THREE.Scene(); e.background=new THREE.Color(0xc98a50);
+  const box=(x,y,z,w,h,i)=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({color:new THREE.Color(i,i,i),side:THREE.DoubleSide}));m.position.set(x,y,z);m.lookAt(0,0,0);e.add(m)};
+  box(-3,4,2,2.5,2.5,9);box(3,3,1,.8,2.5,5);box(0,5,-2,5,1,3);
+  const g=new THREE.PMREMGenerator(renderer); scene.environment=g.fromScene(e,.02).texture; scene.environmentIntensity=.45; g.dispose();
+}
+
+/* ===== やわらかい体 ===== */
+const sphere=(()=>{ // 頂点を共有した球
+  const g=new THREE.IcosahedronGeometry(1,8),a=g.attributes.position,map=new Map,v=[],tri=[];
+  for(let i=0;i<a.count;i++){const p=[a.getX(i),a.getY(i),a.getZ(i)],k=p.map(x=>Math.round(x*1e4)).join();
+    if(!map.has(k)){map.set(k,v.length/3);v.push(...p)} tri.push(map.get(k))}
+  const E=new Set,n=v.length/3;
+  for(let i=0;i<tri.length;i+=3)for(const[a,b]of[[0,1],[1,2],[2,0]]){const x=tri[i+a],y=tri[i+b];E.add(Math.min(x,y)*n+Math.max(x,y))}
+  const edges=[...E].flatMap(k=>[Math.floor(k/n),k%n]);
+  const LW=48,LH=24,look=new Uint16Array(LW*LH); // 方向 → いちばん近い頂点
+  for(let y=0;y<LH;y++)for(let x=0;x<LW;x++){const t=(y+.5)/LH*Math.PI,f=(x+.5)/LW*2*Math.PI-Math.PI,d=[Math.sin(t)*Math.cos(f),Math.cos(t),Math.sin(t)*Math.sin(f)];
+    let b=-2;for(let i=0;i<n;i++){const q=v[i*3]*d[0]+v[i*3+1]*d[1]+v[i*3+2]*d[2];if(q>b){b=q;look[y*LW+x]=i}}}
+  return{v,tri:new Uint16Array(tri),edges:new Uint16Array(edges),n,
+    near:(x,y,z)=>look[Math.min(LH-1,Math.floor(Math.acos(clamp(y,-1,1))/Math.PI*LH))*LW+Math.min(LW-1,Math.floor((Math.atan2(z,x)+Math.PI)/(2*Math.PI)*LW))]};
+})();
+const black=new THREE.MeshStandardMaterial({color:0x35142e,roughness:.2});
+
+class Slime{
+  constructor(home,color,rim){
+    const n=this.n=sphere.n,R=CFG.radius; this.home=home;
+    this.rest=new Float32Array(n*3);
+    for(let i=0;i<n;i++){const[x,y,z]=sphere.v.slice(i*3,i*3+3),w=1+.12*clamp(-y); // 下ぶくれ
+      this.rest.set([x*R*w*1.04,y*R*.86,z*R*w*1.04],i*3)}
+    let cy=0;for(let i=0;i<n;i++)cy+=this.rest[i*3+1]/n; for(let i=0;i<n;i++)this.rest[i*3+1]-=cy;
+    this.p=new Float32Array(n*3);this.q=new Float32Array(n*3);this.v=new Float32Array(n*3);
+    this.N=new Float32Array(n*3);this.G=new Float32Array(n*3);
+    this.hand=new Int8Array(n).fill(-1);this.cap=new Uint8Array(n);this.t=new Float32Array(n);this.off=new Float32Array(n*3);
+    this.c=new V;this.rot=new Q;this.held=[0,0];this.squash=0;
+    const E=sphere.edges;this.len=new Float32Array(E.length/2);
+    for(let k=0;k<this.len.length;k++){const a=E[2*k]*3,b=E[2*k+1]*3,r=this.rest;this.len[k]=Math.hypot(r[a]-r[b],r[a+1]-r[b+1],r[a+2]-r[b+2])}
+    this.pin=[];if(CFG.stick)for(let i=0;i<n;i++)if(this.rest[i*3+1]<-R*.5)this.pin.push(i);
+    this.p.set(this.rest);this.V0=this.volume();
+    const g=this.geo=new THREE.BufferGeometry;g.setIndex(new THREE.BufferAttribute(sphere.tri,1));
+    g.setAttribute('position',new THREE.BufferAttribute(this.p,3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('normal',new THREE.BufferAttribute(this.N,3).setUsage(THREE.DynamicDrawUsage));
+    const m=new THREE.MeshPhysicalMaterial({color,roughness:.22,clearcoat:1,clearcoatRoughness:.06,transparent:true});
+    m.onBeforeCompile=s=>{s.uniforms.rim={value:new THREE.Color(rim)};
+      s.fragmentShader='uniform vec3 rim;\n'+s.fragmentShader.replace('#include <opaque_fragment>',
+      'float fr=1.-abs(dot(normal,normalize(vViewPosition)));outgoingLight+=rim*(.10+.55*fr*fr);diffuseColor.a=mix(.84,.98,fr);\n#include <opaque_fragment>')};
+    this.mesh=new THREE.Mesh(g,m);this.mesh.frustumCulled=false;this.mesh.castShadow=true;scene.add(this.mesh);
+    // 顔
+    const pick=(x,y,z)=>{const l=Math.hypot(x,y,z);let b=-9,j=0;for(let i=0;i<n;i++){const d=(sphere.v[i*3]*x+sphere.v[i*3+1]*y+sphere.v[i*3+2]*z)/l;if(d>b){b=d;j=i}}return j};
+    const part=(d,geo,mat)=>{const o=new THREE.Mesh(geo,mat);o.userData.i=pick(...d);scene.add(o);return o};
+    const eg=new THREE.SphereGeometry(.0085,16,12),cheek=new THREE.MeshBasicMaterial({color:0xff6f8f,transparent:true,opacity:.6,depthWrite:false});
+    this.eyes=[part([-.36,.12,.93],eg,black),part([.36,.12,.93],eg,black)];
+    this.eyes.forEach(o=>{const h=new THREE.Mesh(new THREE.SphereGeometry(.0026,8,8),new THREE.MeshBasicMaterial({color:0xffffff}));h.position.set(-.0025,.004,.0068);o.add(h)});
+    this.mouth=part([0,-.06,1],new THREE.SphereGeometry(.0065,16,12),black);
+    this.cheeks=[-.6,.6].map(x=>part([x,-.08,.8],new THREE.CircleGeometry(.009,20),cheek));
+    this.reset();
+  }
+  reset(){for(let i=0;i<this.n;i++)for(let k=0;k<3;k++)this.p[i*3+k]=this.rest[i*3+k]+this.home.getComponent(k);
+    this.fix();this.v.fill(0);this.hand.fill(-1);this.rot.identity();this.c.copy(this.home);this.held=[0,0]}
+  volume(){const p=this.p,T=sphere.tri;let v=0;const cx=p[0],cy=p[1],cz=p[2];
+    for(let i=0;i<T.length;i+=3){const a=T[i]*3,b=T[i+1]*3,c=T[i+2]*3;
+      const ax=p[a]-cx,ay=p[a+1]-cy,az=p[a+2]-cz,bx=p[b]-cx,by=p[b+1]-cy,bz=p[b+2]-cz,dx=p[c]-cx,dy=p[c+1]-cy,dz=p[c+2]-cz;
+      v+=ax*(by*dz-bz*dy)+ay*(bz*dx-bx*dz)+az*(bx*dy-by*dx)}
+    return v/6}
+  normals(out){const p=this.p,T=sphere.tri;out.fill(0);
+    for(let i=0;i<T.length;i+=3){const a=T[i]*3,b=T[i+1]*3,c=T[i+2]*3;
+      const ux=p[b]-p[a],uy=p[b+1]-p[a+1],uz=p[b+2]-p[a+2],wx=p[c]-p[a],wy=p[c+1]-p[a+1],wz=p[c+2]-p[a+2];
+      const x=uy*wz-uz*wy,y=uz*wx-ux*wz,z=ux*wy-uy*wx;
+      out[a]+=x;out[a+1]+=y;out[a+2]+=z;out[b]+=x;out[b+1]+=y;out[b+2]+=z;out[c]+=x;out[c+1]+=y;out[c+2]+=z}}
+  predict(h){const{p,q,v}=this,d=CFG.damping;
+    for(let i=0;i<p.length;i++){if(i%3===1)v[i]-=CFG.gravity*h;v[i]*=d;q[i]=p[i];p[i]+=v[i]*h}}
+  solve(){
+    const{p,len,G}=this,E=sphere.edges,n=this.n;
+    for(let k=0;k<len.length;k++){const a=E[2*k]*3,b=E[2*k+1]*3,x=p[b]-p[a],y=p[b+1]-p[a+1],z=p[b+2]-p[a+2],l=Math.sqrt(x*x+y*y+z*z)+1e-9,s=(l-len[k])/l*.5*CFG.edge;
+      p[a]+=x*s;p[a+1]+=y*s;p[a+2]+=z*s;p[b]-=x*s;p[b+1]-=y*s;p[b+2]-=z*s}
+    this.match();
+    this.normals(G);let s=0;for(let i=0;i<G.length;i++){G[i]/=6;s+=G[i]*G[i]}
+    const l=(this.V0-this.volume())/(s+1e-12)*CFG.volume;
+    for(let i=0;i<n*3;i++)p[i]+=clamp(G[i]*l,-.006,.006);
+  }
+  match(){ // 形状マッチング（回転は反復法で求める）
+    const{p,rest:r,n,rot,c}=this;let W=0,x=0,y=0,z=0;
+    for(let i=0;i<n;i++){const w=this.hand[i]>=0?3:1;W+=w;x+=w*p[i*3];y+=w*p[i*3+1];z+=w*p[i*3+2]}
+    c.set(x/W,y/W,z/W);const A=new Float64Array(9);
+    const cx=c.x,cy=c.y,cz=c.z;
+    for(let i=0;i<n;i++){const j=i*3,a=p[j]-cx,b=p[j+1]-cy,d=p[j+2]-cz,e=r[j],f=r[j+1],g=r[j+2];A[0]+=a*e;A[1]+=b*e;A[2]+=d*e;A[3]+=a*f;A[4]+=b*f;A[5]+=d*f;A[6]+=a*g;A[7]+=b*g;A[8]+=d*g}
+    const X=new V,Y=new V,Z=new V,o=new V,t=new V,dq=new Q;
+    const ax=new V(A[0],A[1],A[2]),ay=new V(A[3],A[4],A[5]),az=new V(A[6],A[7],A[8]);
+    for(let k=0;k<3;k++){X.set(1,0,0).applyQuaternion(rot);Y.set(0,1,0).applyQuaternion(rot);Z.set(0,0,1).applyQuaternion(rot);
+      o.crossVectors(X,ax).add(t.crossVectors(Y,ay)).add(t.crossVectors(Z,az));
+      o.multiplyScalar(1/(Math.abs(X.dot(ax)+Y.dot(ay)+Z.dot(az))+1e-9));const w=o.length();if(w<1e-7)break;
+      rot.premultiply(dq.setFromAxisAngle(o.multiplyScalar(1/w),Math.min(w,1))).normalize()}
+    const k=CFG.shape,Xx=X.x,Xy=X.y,Xz=X.z,Yx=Y.x,Yy=Y.y,Yz=Y.z,Zx=Z.x,Zy=Z.y,Zz=Z.z;
+    for(let i=0;i<n;i++){const a=r[i*3],b=r[i*3+1],d=r[i*3+2];
+      p[i*3]+=(cx+Xx*a+Yx*b+Zx*d-p[i*3])*k;p[i*3+1]+=(cy+Xy*a+Yy*b+Zy*d-p[i*3+1])*k;p[i*3+2]+=(cz+Xz*a+Yz*b+Zz*d-p[i*3+2])*k}
+  }
+  contact(f){ // f: サブステップの進み具合
+    const{p,q,hand,cap,t,off}=this,u=new V;
+    for(let hi=0;hi<2;hi++){const H=hands[hi];if(!H.on){continue}
+      const C=H.lerpCaps(f),near=H.center.distanceTo(this.c)<.55;if(!near)continue;
+      const inv=H.rot.clone().invert(),B=H.box;
+      for(let i=0;i<this.n;i++){const j=i*3;
+        if(hand[i]===hi){ // 貼りついている点は指についていく
+          const k=cap[i]*13,s=t[i];u.set(off[j],off[j+1],off[j+2]).applyQuaternion(H.rot);
+          p[j]+=(C[k]+C[k+3]*s+u.x-p[j])*.85;p[j+1]+=(C[k+1]+C[k+4]*s+u.y-p[j+1])*.85;p[j+2]+=(C[k+2]+C[k+5]*s+u.z-p[j+2])*.85;continue}
+        if(p[j]<B[0]||p[j+1]<B[1]||p[j+2]<B[2]||p[j]>B[3]||p[j+1]>B[4]||p[j+2]>B[5])continue;
+        for(let k=0;k<C.length;k+=13){
+          const x=p[j]-C[k],y=p[j+1]-C[k+1],z=p[j+2]-C[k+2],r=C[k+7];
+          const s=clamp((x*C[k+3]+y*C[k+4]+z*C[k+5])*C[k+6]),dx=x-C[k+3]*s,dy=y-C[k+4]*s,dz=z-C[k+5]*s,d2=dx*dx+dy*dy+dz*dz;
+          if(d2>r*r)continue;const d=Math.sqrt(d2)+1e-6,m=(r-d)/d;
+          p[j]+=dx*m;p[j+1]+=dy*m;p[j+2]+=dz*m;
+          for(let a=0;a<3;a++)p[j+a]+=(C[k+8+a]-(p[j+a]-q[j+a]))*.25; // 摩擦
+          if(H.grip>.25&&hand[i]<0){hand[i]=hi;cap[i]=k/13;t[i]=s;u.set(dx*r/d,dy*r/d,dz*r/d).applyQuaternion(inv);off[j]=u.x;off[j+1]=u.y;off[j+2]=u.z;break}
+        }}}
+    for(let j=0;j<p.length;j+=3){if(p[j+1]<TOP+.001&&p[j+1]>TOP-.06&&p[j]*p[j]+p[j+2]*p[j+2]<TABLE_R*TABLE_R){
+      p[j+1]=TOP+.001;p[j]+=(q[j]-p[j])*.35;p[j+2]+=(q[j+2]-p[j+2])*.35}}
+    this.fix();
+  }
+  fix(){ // 底の点をテーブルに固定
+    const{p,rest:r,home:o}=this;for(const i of this.pin){const j=i*3;this.hand[i]=-1;const l=Math.hypot(r[j],r[j+2])+1e-9,m=(l>.06?.088:l*1.2)/l; // 外周は丸くそろえる
+      p[j]=o.x+r[j]*m;p[j+1]=TOP+.001;p[j+2]=o.z+r[j+2]*m}}
+  finish(h){const{p,q,v}=this;for(let i=0;i<p.length;i++)v[i]=clamp((p[i]-q[i])/h,-5,5)}
+  update(){
+    // 手を開いた・引っ張りすぎたら離す
+    const cnt=[0,0];
+    for(let hi=0;hi<2;hi++){const H=hands[hi],far=H.center.distanceTo(this.c)>CFG.maxStretch;
+      if(!H.on||H.grip<.15||far){let any=false;for(let i=0;i<this.n;i++)if(this.hand[i]===hi){this.hand[i]=-1;any=true}
+        if(any){sound(far?.9:.35,far?260:170);if(far){H.lock=true;pulse(hi,.8,60)}}}}
+    for(const h of this.hand)if(h>=0)cnt[h]++;
+    for(let k=0;k<2;k++){if(cnt[k]>12&&this.held[k]<=12){sound(.6,120);pulse(k,.5,40)}this.held[k]=cnt[k]}
+    // どれだけ潰れているか
+    let s=0;const E=sphere.edges,p=this.p;for(let k=0;k<this.len.length;k+=5){const a=E[2*k]*3,b=E[2*k+1]*3;s+=Math.abs(Math.hypot(p[a]-p[b],p[a+1]-p[b+1],p[a+2]-p[b+2])/this.len[k]-1)}
+    s=clamp((s/(this.len.length/5)-.1)*2.6);const old=this.squash;this.squash+=(s-old)*.3;
+    if(Math.abs(s-old)>.12&&(cnt[0]||cnt[1]))sound(Math.abs(s-old)*1.5,130+s*120);
+    if(!Number.isFinite(p[0])||this.c.y<TOP-.6||Math.hypot(this.c.x,this.c.z)>1.5)this.reset();
+    this.draw();
+  }
+  draw(){
+    const N=this.N,p=this.p,s=this.squash;this.normals(N);
+    for(let i=0;i<N.length;i+=3){const l=Math.hypot(N[i],N[i+1],N[i+2])+1e-12;N[i]/=l;N[i+1]/=l;N[i+2]/=l}
+    this.geo.attributes.position.needsUpdate=this.geo.attributes.normal.needsUpdate=true;
+    const z=new V,y=new V,x=new V,m=new THREE.Matrix4,up=new V(0,1,0).applyQuaternion(this.rot);
+    const put=(o,h)=>{const j=o.userData.i*3;z.set(N[j],N[j+1],N[j+2]);x.crossVectors(up,z).normalize();y.crossVectors(z,x);
+      o.quaternion.setFromRotationMatrix(m.makeBasis(x,y,z));o.position.set(p[j],p[j+1],p[j+2]).addScaledVector(z,h)};
+    const blink=this.blink=(this.blink??Math.random()*4)-1/72;if(blink<-.12)this.blink=2+Math.random()*4;
+    for(const e of this.eyes){put(e,0);e.scale.set(1+s*.35,blink<0?.12:Math.max(.16,1.15-s*1.3),.6)}
+    put(this.mouth,-.001);this.mouth.scale.set(1+s*.5,.45+s*1.5,.4);
+    for(const c of this.cheeks)put(c,.0012);
+  }
+}
+function collideSlimes(A,B){ // 相手の「その方向の表面」より内側なら押し返す
+  if(A.c.distanceTo(B.c)>.5)return;const u=new V,inv=B.rot.clone().invert(),a=A.p,b=B.p;
+  for(let j=0;j<a.length;j+=3){const x=a[j]-B.c.x,y=a[j+1]-B.c.y,z=a[j+2]-B.c.z,d=Math.sqrt(x*x+y*y+z*z)+1e-6;if(d>.2)continue;
+    u.set(x/d,y/d,z/d).applyQuaternion(inv);const k=sphere.near(u.x,u.y,u.z)*3,r=Math.hypot(b[k]-B.c.x,b[k+1]-B.c.y,b[k+2]-B.c.z);
+    if(d<r){const m=(r-d)/d*.4;a[j]+=x*m;a[j+1]+=y*m;a[j+2]+=z*m;b[k]-=x*m*.7;b[k+1]-=y*m*.7;b[k+2]-=z*m*.7}}
+}
+
+/* ===== 手 ===== */
+const FINGERS=['thumb','index-finger','middle-finger','ring-finger','pinky-finger'];
+const JOINTS=['wrist',...['metacarpal','phalanx-proximal','phalanx-distal','tip'].map(s=>'thumb-'+s),
+  ...FINGERS.slice(1).flatMap(f=>['phalanx-proximal','phalanx-intermediate','phalanx-distal','tip'].map(s=>f+'-'+s))];
+const CAPS=[];for(let f=0;f<5;f++){const b=1+f*4;CAPS.push([0,b,f?.0165:.016]);for(let k=0;k<3;k++)CAPS.push([b+k,b+k+1,f?.0102-(f===4)*.0012:.0118])}
+CAPS.push([5,17,.0145]);
+const handMat=new THREE.MeshStandardMaterial({color:0xfffaf0,roughness:.55}),ghost=new THREE.MeshBasicMaterial({colorWrite:false});
+class Hand{
+  constructor(side){this.side=side;this.j=JOINTS.map(()=>new V);this.prev=JOINTS.map(()=>new V);this.on=false;this.grip=0;this.center=new V;this.rot=new Q;
+    this.C=new Float32Array(CAPS.length*13);this.lock=false;
+    this.balls=new THREE.InstancedMesh(new THREE.SphereGeometry(1,14,10),handMat,21);
+    this.rods=new THREE.InstancedMesh(new THREE.CylinderGeometry(1,1,1,14,1,true),handMat,CAPS.length);
+    for(const m of[this.balls,this.rods]){m.frustumCulled=false;m.castShadow=true;m.renderOrder=-1;scene.add(m)}}
+  begin(){this.j.forEach((v,i)=>this.prev[i].copy(v));this.was=this.on;this.on=false}
+  end(raw){ // 関節がそろった後に呼ぶ
+    if(!this.was)this.j.forEach((v,i)=>this.prev[i].copy(v));this.on=true;
+    if(raw<.15)this.lock=false;this.grip=this.lock?0:raw;
+    const j=this.j;this.center.copy(j[9]).add(j[4]).add(j[8]).add(j[12]).add(j[16]).multiplyScalar(.2);
+    const z=j[0].clone().sub(j[9]).normalize(),x=j[17].clone().sub(j[5]).multiplyScalar(this.side).normalize(),y=new V().crossVectors(z,x).normalize();x.crossVectors(y,z);
+    this.rot.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,y,z))}
+  lerpCaps(f){if(this.f===f)return this.C;this.f=f;const C=this.C,B=this.box=[9,9,9,-9,-9,-9],a=new V,b=new V,o=new V,l=new V,g=1/CFG.substeps;
+    CAPS.forEach(([i,j,r],n)=>{const k=n*13;a.lerpVectors(this.prev[i],this.j[i],f);b.lerpVectors(this.prev[j],this.j[j],f).sub(a);
+      o.subVectors(this.j[i],this.prev[i]);l.subVectors(this.j[j],this.prev[j]);o.add(l).multiplyScalar(.5*g);
+      C.set([a.x,a.y,a.z,b.x,b.y,b.z,1/(b.lengthSq()+1e-9),r+.003,o.x,o.y,o.z,0,0],k);
+      for(let c=0;c<3;c++){const u=a.getComponent(c),w=u+b.getComponent(c);B[c]=Math.min(B[c],u-.03,w-.03);B[c+3]=Math.max(B[c+3],u+.03,w+.03)}});return C}
+  model(pos,rot,curl){curl*=.8; // コントローラー・マウス用の手の形。rotは指先が-Z、手の甲が+Y
+    const S=this.side,put=(i,x,y,z)=>this.j[i].set(x*S,y,z).applyQuaternion(rot).add(pos);
+    put(0,0,0,0);
+    const ta=curl*.75;let t=[-.024,-.012,-.028],d=[-.72+ta*.9,-.35-ta*.45,-.6];
+    const nl=Math.hypot(...d);d=d.map(v=>v/nl);[0,.043,.034,.028].forEach((l,k)=>{t=t.map((v,a)=>v+d[a]*l);put(1+k,...t)});
+    [[-.027,.043,.026,.022],[-.009,.047,.03,.023],[.009,.043,.028,.023],[.026,.034,.021,.02]].forEach(([x,...L],f)=>{
+      let y=0,z=-.092+Math.abs(f-1)*.004,a=.18+curl*.75,sp=(f-1.3)*.09*(1-curl);put(5+f*4,x,y,z);
+      L.forEach((l,k)=>{y-=Math.sin(a)*l;z-=Math.cos(a)*l;x+=sp*l;put(6+f*4+k,x,y,z);a+=.22+curl*(.85-k*.25)})})}
+  draw(occlude){const m=new THREE.Matrix4,q=new Q,s=new V,a=new V,up=new V(0,1,0);
+    for(const o of[this.balls,this.rods]){o.visible=this.on;o.material=occlude?ghost:handMat;o.castShadow=!occlude}if(!this.on)return;
+    this.j.forEach((v,i)=>{const r=i===0?.021:i<5?.0118:(i-5)%4===0?.0145:i>16?.009:.0102;this.balls.setMatrixAt(i,m.compose(v,q.identity(),s.setScalar(r)))});
+    CAPS.forEach(([i,j,r],n)=>{a.subVectors(this.j[j],this.j[i]);const l=a.length()+1e-6;q.setFromUnitVectors(up,a.multiplyScalar(1/l));
+      this.rods.setMatrixAt(n,m.compose(s.addVectors(this.j[i],this.j[j]).multiplyScalar(.5).clone(),q,new V(r,l,r)))});
+    this.balls.instanceMatrix.needsUpdate=this.rods.instanceMatrix.needsUpdate=true}
+}
+const hands=[new Hand(-1),new Hand(1)]; // 左, 右
+const slimes=[new Slime(new V(-.125,TOP+.077,0),0xeba57f,0xffc9ae),new Slime(new V(.125,TOP+.077,0),0xeba57f,0xffc9ae)];
+
+/* ===== 音とふるえ ===== */
+let ac,noise,soundOn=true,lastSnd=0;
+const wake=()=>{try{if(!ac){ac=new AudioContext;noise=ac.createBuffer(1,ac.sampleRate*.5,ac.sampleRate);const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}if(ac.state==='suspended')ac.resume().catch(()=>{})}catch{}};
+function sound(v,f){const now=performance.now();if(!ac||ac.state!=='running'||!soundOn||now-lastSnd<70)return;lastSnd=now;v=clamp(v)*.35;
+  const t=ac.currentTime,g=ac.createGain(),n=ac.createBufferSource(),b=ac.createBiquadFilter(),o=ac.createOscillator(),og=ac.createGain();
+  n.buffer=noise;b.type='bandpass';b.Q.value=5;b.frequency.setValueAtTime(f*5,t);b.frequency.exponentialRampToValueAtTime(f*1.6,t+.16);
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(v*2,t+.02);g.gain.exponentialRampToValueAtTime(.001,t+.2);
+  o.frequency.setValueAtTime(f*.8,t);o.frequency.exponentialRampToValueAtTime(f*1.7,t+.12);og.gain.setValueAtTime(v*.5,t);og.gain.exponentialRampToValueAtTime(.001,t+.15);
+  n.connect(b).connect(g).connect(ac.destination);o.connect(og).connect(ac.destination);n.start(t);n.stop(t+.22);o.start(t);o.stop(t+.16)}
+const pads=[null,null];
+function pulse(i,a,ms){try{pads[i]?.hapticActuators?.[0]?.pulse?.(a,ms)}catch{}}
+
+/* ===== 入力: Quest ===== */
+let placed=false,baseSpace=null,isAR=false,occlude=false,resetHeld=false;
+function place(frame){ // 今の頭の位置を基準に、テーブルを目の前へ置く
+  const pose=frame.getViewerPose(baseSpace);if(!pose)return;const{position:o,orientation:r}=pose.transform;
+  const f=new V(0,0,-1).applyQuaternion(new Q(r.x,r.y,r.z,r.w)),yaw=Math.atan2(-f.x,-f.z),q=new Q().setFromAxisAngle(new V(0,1,0),yaw);
+  const t=new V(o.x,o.y,o.z).sub(HEAD.clone().applyQuaternion(q));
+  renderer.xr.setReferenceSpace(baseSpace.getOffsetReferenceSpace(new XRRigidTransform({x:t.x,y:t.y,z:t.z},{x:q.x,y:q.y,z:q.z,w:q.w})));
+  floor.position.y=Math.min(-t.y,TOP-.3);placed=true;slimes.forEach(s=>s.reset())}
+function xrInput(frame){
+  if(!placed){place(frame);return}
+  const space=renderer.xr.getReferenceSpace();occlude=false;let press=false;
+  for(const src of frame.session.inputSources){const hi=src.handedness==='left'?0:src.handedness==='right'?1:-1;if(hi<0)continue;const H=hands[hi];pads[hi]=src.gamepad;
+    if(src.hand){let ok=true;JOINTS.forEach((n,i)=>{const p=frame.getJointPose?.(src.hand.get(n),space);if(!p){ok=false;return}H.j[i].copy(p.transform.position)});
+      if(!ok){H.j.forEach((v,i)=>v.copy(H.prev[i]));continue}
+      const j=H.j,size=j[0].distanceTo(j[9]);let c=0;for(const t of[8,12,16,20])c+=j[t].distanceTo(j[0])/size/4;
+      const pinch=clamp((.045-j[4].distanceTo(j[8]))/.03);           // つまむ
+      H.end(Math.max(clamp((1.85-c)/.75),pinch*.6));if(isAR)occlude=true}
+    else if(src.gamepad){const p=frame.getPose(src.targetRaySpace,space);if(!p)continue;const b=src.gamepad.buttons;
+      const r=new Q().copy(p.transform.orientation).multiply(new Q().setFromAxisAngle(new V(0,0,1),-H.side*1.2));
+      const pos=new V(0,0,.07).applyQuaternion(r).add(p.transform.position);
+      const g=Math.max(b[0]?.value||0,b[1]?.value||0);H.curl=(H.curl??0)+(g-(H.curl??0))*.35;H.model(pos,r,H.curl);H.end(H.curl);if(b[4]?.pressed)press=true}}
+  if(press&&!resetHeld)slimes.forEach(s=>s.reset());resetHeld=press}
+
+/* ===== 入力: マウス・タッチ ===== */
+const ptr=new Map;let bothOn=false,bothT=0,time=0;const ray=new THREE.Raycaster,plane=new THREE.Plane(new V(0,0,1),-.02);
+const cv=renderer.domElement;
+const at=e=>{const n=new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2);ray.setFromCamera(n,camera);const p=new V;return ray.ray.intersectPlane(plane,p)?p:null};
+function aim(e,down){const w=at(e);if(!w)return;w.x=clamp(w.x,-.5,.5);w.y=clamp(w.y,TOP+.055,1.2);let o=ptr.get(e.pointerId);
+  if(!o){const used=[...ptr.values()].map(v=>v.hi);let hi=w.x<0?0:1;if(used.includes(hi))hi=1-hi;if(used.includes(hi))return;ptr.set(e.pointerId,o={hi,w,pos:w.clone(),curl:0,down:false})}
+  if(!o.down&&down&&ptr.size===1)o.hi=w.x<0?0:1;
+  o.w=w;if(down!==undefined)o.down=down}
+cv.addEventListener('pointerdown',e=>{wake();cv.setPointerCapture(e.pointerId);aim(e,true)});
+cv.addEventListener('pointermove',e=>aim(e));
+const lift=e=>{const o=ptr.get(e.pointerId);if(!o)return;o.down=false;if(e.pointerType!=='mouse'||e.type==='pointercancel')o.gone=true};
+cv.addEventListener('pointerup',lift);cv.addEventListener('pointercancel',lift);
+cv.addEventListener('pointerleave',e=>{const o=ptr.get(e.pointerId);if(o&&!o.down)ptr.delete(e.pointerId)});
+function pose(H,target,curl){const rot=new Q().setFromEuler(new THREE.Euler(-.3,H.side*.42,0,'YXZ'));
+  H.model(target.clone().sub(new V(0,-.083,-.112).applyQuaternion(rot)),rot,curl);H.end(curl)}
+function flatInput(dt){
+  time+=dt;bothT+=((bothOn?1:0)-bothT)*Math.min(1,dt*7);
+  if(bothOn||bothT>.03){if(!bothOn&&bothT<.35)bothStart=0;bothStart=bothOn?bothStart+dt:0;
+    const c=bothOn?clamp((bothStart-.35)*2.2)*(.86+.14*Math.sin(time*5)):bothT*.3,up=clamp((bothStart-.9)*1.2)*.05*(1+Math.sin(time*2.2));
+    hands.forEach((H,i)=>pose(H,new V(H.side*.125,TOP+.3-.222*bothT+up,.005),c));return}
+  for(const[id,o]of ptr){o.pos.lerp(o.w,Math.min(1,dt*18));o.curl+=((o.down?1:0)-o.curl)*Math.min(1,dt*9);pose(hands[o.hi],o.pos,o.curl);if(o.gone&&o.curl<.1)ptr.delete(id)}}
+let bothStart=0;
+const both=v=>{if(v)wake();bothOn=v};
+$('both').addEventListener('pointerdown',e=>{e.target.setPointerCapture(e.pointerId);both(true)});
+for(const t of['pointerup','pointercancel','lostpointercapture'])$('both').addEventListener(t,()=>both(false));
+$('both').addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('keydown',e=>{if(e.code==='Space'&&(e.target===document.body||e.target===$('both'))){e.preventDefault();if(!e.repeat)both(true)}});
+addEventListener('keyup',e=>{if(e.code==='Space'&&bothOn){e.preventDefault();both(false)}});addEventListener('blur',()=>both(false));
+$('reset').onclick=()=>slimes.forEach(s=>s.reset());
+$('snd').onclick=e=>{soundOn=!soundOn;wake();e.target.textContent='音: '+(soundOn?'オン':'オフ');e.target.setAttribute('aria-pressed',soundOn)};
+
+/* ===== ループ ===== */
+function resize(){if(renderer.xr.isPresenting)return;const a=innerWidth/innerHeight;camera.aspect=a;renderer.setSize(innerWidth,innerHeight);
+  const d=Math.max(.62,.56/a);camera.position.set(0,TOP+.07+d*.42,d);camera.lookAt(0,TOP+.075,0);camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+function step(dt,frame){
+  hands.forEach(h=>h.begin());
+  if(frame&&renderer.xr.isPresenting)xrInput(frame);else flatInput(dt);
+  const n=CFG.substeps,h=dt/n;
+  for(let s=1;s<=n;s++){for(const S of slimes)S.predict(h);
+    for(let k=0;k<CFG.iterations;k++){for(const S of slimes)S.solve();collideSlimes(slimes[0],slimes[1]);collideSlimes(slimes[1],slimes[0]);for(const S of slimes)S.contact(s/n)}
+    for(const S of slimes)S.finish(h);for(const H of hands)H.f=-1}
+  for(const S of slimes)S.update();hands.forEach(h=>h.draw(occlude))}
+let last=0;
+renderer.setAnimationLoop((t,frame)=>{const dt=clamp((t-last)/1000,.004,1/40);last=t;if(!window.__manual)step(dt,frame);renderer.render(scene,camera)});
+window.__slime={step,slimes,hands,render:()=>renderer.render(scene,camera)};
+
+/* ===== VR / MR に入る ===== */
+async function enter(mode){wake();
+  try{const s=await navigator.xr.requestSession(mode,{requiredFeatures:['local-floor'],optionalFeatures:['hand-tracking']});
+    isAR=mode==='immersive-ar';room.visible=!isAR;placed=false;ptr.clear();bothOn=false;bothT=0;
+    renderer.xr.setReferenceSpaceType('local-floor');renderer.xr.setFoveation(1);
+    s.addEventListener('end',()=>{room.visible=true;isAR=occlude=false;floor.position.y=0;pads.fill(null);slimes.forEach(x=>x.reset());setTimeout(resize,50)});
+    await renderer.xr.setSession(s);baseSpace=renderer.xr.getReferenceSpace();baseSpace.addEventListener?.('reset',()=>placed=false);
+  }catch(e){$('msg').textContent='VRを始められませんでした（'+e.message+'）'}}
+$('vr').onclick=()=>enter('immersive-vr');$('ar').onclick=()=>enter('immersive-ar');
+{const ok=m=>navigator.xr?navigator.xr.isSessionSupported(m).catch(()=>false):Promise.resolve(false);
+ const[v,a]=await Promise.all([ok('immersive-vr'),ok('immersive-ar')]);$('vr').hidden=!v;$('ar').hidden=!a;
+ $('msg').textContent=v||a?'素手でもコントローラーでも。つかんで、潰して、引っ張ってみて。':'スライムを押してつかむ。そのまま動かすと伸びる。';}
+</script></body></html>
