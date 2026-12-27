@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>夜店ドドンカ</title>
+<meta name="claude:search" content="夏祭りの夜に太鼓を叩くVRリズムゲーム。右から流れる音符に合わせて、面（ドン）と縁（カッ）を叩き分ける。オリジナル曲3つ、難しさ3段階、おてほんつき。Meta QuestのWebXR（VR・パススルーMR、素手、コントローラー）とキーボード・タッチに対応。提灯と花火、だいだい色と若竹色の音符。和太鼓、音ゲー、drum rhythm game。">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#241748;color:#fff3d6;font:700 16px/1.5 "BIZ UDPGothic","Hiragino Sans",sans-serif}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+header{position:fixed;top:12px;left:20px;right:20px;pointer-events:none}
+h1{margin:0;font:400 clamp(24px,4vw,38px)/1.1 "Yusei Magic","Hiragino Maru Gothic ProN",sans-serif}
+p{margin:4px 0 0}
+nav{position:fixed;left:12px;right:12px;bottom:14px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center}
+button{min-height:46px;padding:0 16px;border:0;border-radius:23px;font:inherit;background:#fff3d6;color:#241748;cursor:pointer;touch-action:manipulation}
+button.xr{background:#ff7a3d}
+button:focus-visible{outline:3px solid #5fe0b0;outline-offset:3px}
+span.t{display:flex;align-items:center;gap:6px}
+header{text-shadow:0 0 6px #1a1036,0 0 3px #1a1036,0 1px 2px #1a1036}
+@media(min-width:700px){nav{justify-content:flex-end}header{max-width:330px}}
+[hidden]{display:none!important}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Yusei+Magic&display=swap">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js"}}</script>
+</head><body>
+<canvas id="c"></canvas>
+<header><h1>夜店ドドンカ</h1><p id="msg">読み込み中…</p></header>
+<nav>
+<button id="vr" class="xr" hidden>VRで叩く</button>
+<button id="ar" class="xr" hidden>自分の部屋で叩く</button>
+<button id="quit" hidden>曲をやめる</button>
+<span class="t"><button id="om" aria-label="判定を早める">−</button><span id="of">タイミング 0ms</span><button id="op" aria-label="判定を遅らせる">＋</button></span>
+</nav>
+<script type="module">
+import * as THREE from 'three';
+const V=THREE.Vector3,Q=THREE.Quaternion,$=i=>document.getElementById(i),clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+
+/* ===== 調整用の値 ===== */
+const CFG={
+  perfect:.055, ok:.115,   // 判定の幅（秒）
+  speed:.95,               // 音符の流れる速さ
+  center:.16, rim:.33,     // 面（ドン）の半径と、縁（カッ）として拾う外側の半径 (m)
+  minSpeed:.45,            // これより遅い接触は叩いたとみなさない (m/s)
+  stick:.27                // 手からバチの先までの長さ (m)
+};
+
+/* ===== 曲と譜面（すべてオリジナル） =====
+   m: メロディ（8分音符8つ。数字は音階の何番目か、-は伸ばす、.は休み）
+   h: 譜面（16分音符16個。D=ドン K=カッ O=大きいドン r=連打）。ふつう・かんたんは間引いて作る */
+const SONGS=[
+ {name:'夏夜の屋台',bpm:128,root:69,scale:[0,3,5,7,10,12,15,17,19],wave:'triangle',form:'AABABA',
+  A:{m:['5.4.5.6.','5.4.3-..','1.3.4.5.','4-3.1-..'],c:[[0,3],[-4,4],[-2,4],[0,3]],h:['D...D.K.D.DKD...','D...D.K.D...K...','D.K.D.K.DDK.D...','D.DKD.DKD...O...']},
+  B:{m:['6.6.5.4.','5-4.3-..','3.4.5.4.','3.1.1-..'],c:[[3,4],[-2,4],[-4,4],[0,3]],h:['K...K...D.D.K...','D.K.D.K.D.KKD...','DDK.DDK.D.K.D...','r...............']}},
+ {name:'ネオン金魚',bpm:150,root:62,scale:[0,2,3,5,7,8,10,12,14],wave:'square',form:'AABAABA',
+  A:{m:['1.1.2.3.','5-3.2-..','4.4.3.2.','3-2.1-..'],c:[[0,3],[-4,4],[3,4],[-2,4]],h:['D.K.D.K.D.D.K...','D.KKD.K.D.KKD...','DKD.DKD.D.K.D.K.','D.D.KDKDD...K...']},
+  B:{m:['5.6.5.3.','4.5.4.2.','3.4.3.1.','2-..2-..'],c:[[-4,4],[-2,4],[0,3],[-5,3]],h:['D..D..D.K..K..K.','D..D..D.K.K.D...','DKDKD...DKDKD...','r...............']}},
+ {name:'ゆらゆら提灯',bpm:104,root:72,scale:[0,2,4,7,9,12,14,16,19],wave:'sine',form:'ABABA',
+  A:{m:['3-2.1-2.','3-5.3-..','6-5.3-2.','1-2.1-..'],c:[[0,4],[-3,3],[5,4],[-5,4]],h:['D...K...D...K...','D...D...D.K.D...','D.D.K...D.D.K...','D...K...O.......']},
+  B:{m:['5-5.6-5.','3-2.3-..','2-3.5-3.','2-1.1-..'],c:[[5,4],[0,4],[-5,4],[0,4]],h:['K...K...D...D...','D.D.D...K.K.K...','DDD.K...DDD.K...','r...............']}}];
+const DIFF=['かんたん','ふつう','むずかしい','おてほん'];
+function build(song,diff){ // 音の予定表と譜面を作る
+  const s16=60/song.bpm/4,ev=[],notes=[],step=[4,2,1,2][diff],hz=m=>440*2**((m-69)/12);let bar=0;
+  const at=(b,i)=>(b*16+i)*s16;
+  for(let i=0;i<16;i+=4)ev.push([at(1,i),'click']);bar=2;
+  const add=(S,last)=>{for(let k=0;k<4;k++,bar++){const[cr,third]=S.c[k];
+      for(let i=0;i<8;i++){const ch=S.m[k][i];if(/\d/.test(ch)){const long=S.m[k][i+1]==='-'?3.6:1.7;ev.push([at(bar,i*2),'lead',hz(song.root+song.scale[ch-1]),long*s16])}
+        ev.push([at(bar,i*2),'bass',hz(song.root-24+cr+(song.root>70?-12:0)+(i%4===3?12:0)),1.6*s16]);ev.push([at(bar,i*2),i%2?'hatO':'hat'])}
+      for(const i of[0,8])ev.push([at(bar,i),'kick']);for(const i of[4,12])ev.push([at(bar,i),'bell']);
+      for(const n of[0,third,7])ev.push([at(bar,0),'pad',hz(song.root-12+cr+n),15*s16]);
+      let h=S.h[k];for(let i=0;i<16;i++){const c=h[i];if(c==='.')continue;if(c==='r'){notes.push({t:at(bar,0),end:at(bar,12),k:'r',n:0});continue}if(i%step)continue;notes.push({t:at(bar,i),k:c==='K'?'K':'D',big:c==='O'})}}};
+  [...song.form].forEach(f=>add(song[f]));
+  ev.push([at(bar,0),'lead',hz(song.root),12*s16]);for(const n of[0,song.A.c[0][1],7])ev.push([at(bar,0),'pad',hz(song.root-12+n),14*s16]);
+  notes.push({t:at(bar,0),k:'D',big:true});ev.sort((a,b)=>a[0]-b[0]);
+  return{ev,notes,len:at(bar+1,4),total:notes.filter(n=>n.k!=='r').length,beat:s16*4}}
+
+/* ===== 音 ===== */
+let ac,out,noise,ei=0;
+function wake(){try{if(!ac){ac=new AudioContext({latencyHint:'interactive'});const c=ac.createDynamicsCompressor();c.connect(ac.destination);out=ac.createGain();out.gain.value=.8;out.connect(c);
+    noise=ac.createBuffer(1,ac.sampleRate*.5,ac.sampleRate);const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}if(ac.state==='suspended')ac.resume().catch(()=>{})}catch{}}
+const env=(t,v,d,a=.004)=>{const g=ac.createGain();g.gain.setValueAtTime(.0001,t);g.gain.linearRampToValueAtTime(v,t+a);g.gain.exponentialRampToValueAtTime(.0008,t+d);g.connect(out);return g};
+function osc(t,f,d,v,type='sine',f2,a){const o=ac.createOscillator();o.type=type;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d*.6);o.connect(env(t,v,d,a));o.start(t);o.stop(t+d+.02)}
+function nz(t,d,v,type,f){const n=ac.createBufferSource(),b=ac.createBiquadFilter();n.buffer=noise;b.type=type;b.frequency.value=f;n.connect(b).connect(env(t,v,d));n.start(t);n.stop(t+d+.02)}
+function play([,k,f,d],t){const w=SONGS[G.song].wave;
+  if(k==='lead'){osc(t,f,d+.12,w==='square'?.07:.17,w);osc(t,f*2,d*.6,.03,'sine')}
+  else if(k==='bass')osc(t,f,d+.05,.16,'triangle');else if(k==='pad')osc(t,f,d,.028,'sawtooth',0,.12);
+  else if(k==='kick')osc(t,110,.16,.3,'sine',45);else if(k==='hat')nz(t,.035,.05,'highpass',8000);else if(k==='hatO')nz(t,.07,.045,'highpass',6500);
+  else if(k==='bell'){osc(t,2100,.13,.03,'square');osc(t,3170,.1,.02,'square')}else if(k==='click')osc(t,880,.08,.2,'square')}
+function drumSound(k,v=1){if(!ac||ac.state!=='running')return;const t=ac.currentTime;
+  if(k==='D'){osc(t,175,.32,.75*v,'sine',68,.001);osc(t,330,.09,.22*v,'triangle',120,.001);nz(t,.03,.25*v,'lowpass',1600)}
+  else{osc(t,860,.055,.35*v,'triangle',610,.001);osc(t,1420,.04,.16*v,'square',1100,.001);nz(t,.02,.3*v,'bandpass',2600)}}
+
+/* ===== 舞台 ===== */
+const renderer=new THREE.WebGLRenderer({canvas:$('c'),antialias:true,alpha:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.xr.enabled=true;renderer.shadowMap.enabled=true;
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(48,1,.02,60),room=new THREE.Group;scene.add(room);
+const std=(c,r=.6)=>new THREE.MeshStandardMaterial({color:c,roughness:r}),flat=(c,o={})=>new THREE.MeshBasicMaterial({color:c,...o});
+const mesh=(g,m,p,parent=scene)=>{const o=new THREE.Mesh(g,m);if(p)o.position.set(...p);parent.add(o);return o};
+mesh(new THREE.SphereGeometry(20,32,20),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,vertexShader:'varying vec3 p;void main(){p=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:'varying vec3 p;float h(vec2 v){return fract(sin(dot(v,vec2(12.9,78.2)))*43758.5);}void main(){vec3 k=mix(vec3(.62,.24,.36),vec3(.20,.12,.36),smoothstep(-.05,.35,p.y));k=mix(k,vec3(.07,.05,.19),smoothstep(.3,.9,p.y));vec2 u=vec2(atan(p.z,p.x)*40.,p.y*50.);vec2 f=fract(u)-.5;float s=step(.965,h(floor(u)))*smoothstep(.16,.0,length(f))*step(.15,p.y);gl_FragColor=vec4(k+s*.8,1.);}'}),null,room);
+mesh(new THREE.CircleGeometry(14,48).rotateX(-Math.PI/2),std(0x3a2350,.95),[0,0,0],room);
+{ // 山と屋台と提灯
+  const hill=new THREE.Shape();hill.moveTo(-14,-.2);for(let i=0;i<=28;i++)hill.lineTo(-14+i,1.1+Math.sin(i*.9)*.45+Math.sin(i*.37)*.6);hill.lineTo(14,-.2);mesh(new THREE.ShapeGeometry(hill),flat(0x1a1036),[0,0,-11],room);
+  const stripes=(a,b)=>{const c=document.createElement('canvas');c.width=128;c.height=8;const g=c.getContext('2d');for(let i=0;i<8;i++){g.fillStyle=i%2?a:b;g.fillRect(i*16,0,16,8)}const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t};
+  [[-4.1,-3.8,.45,'#ff7a3d'],[4.1,-3.8,-.45,'#3fb98d'],[-5.2,-1,.95,'#e8b93a'],[5.2,-1,-.95,'#c94f7c']].forEach(([x,z,r,c])=>{const s=new THREE.Group;s.position.set(x,0,z);s.rotation.y=r;room.add(s);
+    mesh(new THREE.BoxGeometry(1.9,.85,.7),std(0x6b3f2a),[0,.42,0],s);mesh(new THREE.PlaneGeometry(1.8,.95),flat(0xffcf7a),[0,1.32,-.3],s);
+    const roof=mesh(new THREE.BoxGeometry(2.2,.05,1.15),new THREE.MeshBasicMaterial({map:stripes(c,'#fff3d6')}),[0,1.95,.1],s);roof.rotation.x=.28;for(const q of[-.95,.95])mesh(new THREE.CylinderGeometry(.025,.025,1.95),std(0x4a2a1e),[q,.97,.33],s)});
+  const lg=new THREE.SphereGeometry(.15,18,14),cap=new THREE.CylinderGeometry(.07,.07,.035,14);
+  for(const[z,y,w]of[[-2.6,2.75,3.4],[-1.1,3.1,3.0]]){const pts=[];for(let i=0;i<=30;i++){const u=i/15-1;pts.push(new V(u*w,y+u*u*.35,z))}
+    room.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),new THREE.LineBasicMaterial({color:0x120a26})));
+    for(let i=0;i<8;i++){const u=(i+.5)/4-1,p=[u*w,y+u*u*.35-.19,z];const l=mesh(lg,flat(i%2?0xffb347:0xff6b4a),p,room);l.scale.y=1.15;for(const s of[-1,1])mesh(cap,flat(0x2a1430),[p[0],p[1]+s*.17,p[2]],room)}}
+}
+scene.add(new THREE.HemisphereLight(0xffe2c0,0x5a3a78,1.7));
+const sun=new THREE.DirectionalLight(0xffe0b8,2.2);sun.position.set(.8,3,1.4);sun.target.position.set(0,.8,0);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);sun.shadow.normalBias=.01;Object.assign(sun.shadow.camera,{left:-.8,right:.8,top:.8,bottom:-.8,near:.5,far:5});scene.add(sun,sun.target);
+
+/* ===== 太鼓 ===== */
+const HEAD=new V(0,1.36,.56),drum=new THREE.Group;drum.position.set(0,.84,0);drum.rotation.x=.5;scene.add(drum);
+const skin=mesh(new THREE.CircleGeometry(.265,64).rotateX(-Math.PI/2),std(0xf6e3bd,.75),[0,0,0],drum);skin.receiveShadow=true;
+const glowD=mesh(new THREE.CircleGeometry(CFG.center,48).rotateX(-Math.PI/2),flat(0xff7a3d,{transparent:true,opacity:.16,depthWrite:false}),[0,.002,0],drum);
+const glowK=mesh(new THREE.RingGeometry(CFG.center+.008,.265,64).rotateX(-Math.PI/2),flat(0x2fc793,{transparent:true,opacity:.07,depthWrite:false}),[0,.002,0],drum);
+{ const pr=[[.262,-.42],[.3,-.3],[.318,-.2],[.31,-.1],[.285,-.012],[.268,0]].map(p=>new THREE.Vector2(...p));mesh(new THREE.LatheGeometry(new THREE.SplineCurve(pr).getPoints(30),64),std(0x8a3b24,.35),null,drum).castShadow=true;
+  const tack=new THREE.InstancedMesh(new THREE.SphereGeometry(.0085,8,6),std(0xe8b93a,.3),40),m=new THREE.Matrix4;for(let i=0;i<40;i++){const a=i/40*Math.PI*2;tack.setMatrixAt(i,m.makeTranslation(Math.cos(a)*.289,-.03,Math.sin(a)*.289))}drum.add(tack);
+  const leg=new THREE.BoxGeometry(.05,.85,.05);for(const s of[-1,1])for(const f of[-1,1]){const o=mesh(leg,std(0x4a2a1e),[s*.27,.3,f*.2-.1],room);o.rotation.set(-f*.22,0,0)}}
+const bachi=[0,1].map(()=>{const g=new THREE.Group,a=mesh(new THREE.CylinderGeometry(.0105,.0125,.37,16).rotateX(Math.PI/2),std(0xf0c98a,.5),[0,0,.185],g);a.castShadow=true;mesh(new THREE.SphereGeometry(.0125,14,10),std(0xf0c98a,.5),[0,0,0],g);mesh(new THREE.CylinderGeometry(.014,.014,.09,16).rotateX(Math.PI/2),std(0xff7a3d,.6),[0,0,.3],g);scene.add(g);return g});
+
+/* ===== レーンと音符 ===== */
+let LY=1.42;const LZ=-1.25,X0=-.78,XR=1.08,lane=new THREE.Group;lane.position.set(0,LY,LZ);scene.add(lane);
+mesh(new THREE.PlaneGeometry(2.24,.36),flat(0xfff3d6),[0,0,-.012],lane);mesh(new THREE.PlaneGeometry(2.2,.3),flat(0x2b1a55),[0,0,-.01],lane);
+mesh(new THREE.RingGeometry(.088,.1,48),flat(0xfff3d6),[X0,0,-.006],lane);const flash=mesh(new THREE.CircleGeometry(.1,40),flat(0xffffff,{transparent:true,opacity:0}),[X0,0,-.007],lane);
+const MAX=48,layer=(g,c,z)=>{const m=new THREE.InstancedMesh(g,flat(c),MAX);m.frustumCulled=false;m.position.z=z;lane.add(m);return m};
+const vis={Db:layer(new THREE.CircleGeometry(.078,36),0xfff3d6,.001),D:layer(new THREE.CircleGeometry(.067,36),0xff7a3d,.003),Dc:layer(new THREE.CircleGeometry(.024,24),0xfff3d6,.005),
+  Kb:layer(new THREE.CircleGeometry(.078,4),0xfff3d6,.001),K:layer(new THREE.CircleGeometry(.064,4),0x2fc793,.003),Kc:layer(new THREE.CircleGeometry(.03,4),0x2b1a55,.005),
+  r:layer(new THREE.PlaneGeometry(1,.12),0xffc93d,0),b:layer(new THREE.PlaneGeometry(.006,.3),0x6a55a8,-.004)};
+const FT='"Yusei Magic","Hiragino Maru Gothic ProN",sans-serif';
+function tex(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return{c,g:c.getContext('2d'),t}}
+const info=tex(1216,416),panel=mesh(new THREE.PlaneGeometry(2.24,.766),flat(0xffffff,{map:info.t,transparent:true}),[0,LY+.6,LZ]);
+const layout=vr=>{LY=vr?1.42:1.22;lane.position.y=LY;panel.position.y=LY+.6};
+const words=[['ぴったり','#ffc93d'],['おしい','#7fe8c1'],['ミス','#c9b8ff']].map(([s,c])=>{const x=tex(320,96),g=x.g;const d=()=>{g.clearRect(0,0,320,96);g.font='64px '+FT;g.textAlign='center';g.lineWidth=12;g.lineJoin='round';g.strokeStyle='#1a1036';g.strokeText(s,160,70);g.fillStyle=c;g.fillText(s,160,70);x.t.needsUpdate=true};d();x.d=d;return x});
+const word=mesh(new THREE.PlaneGeometry(.38,.114),flat(0xffffff,{map:words[0].t,transparent:true,depthTest:false}),[X0,.24,.02],lane);word.renderOrder=5;word.visible=false;let wordT=9;
+
+/* ===== ゲーム ===== */
+const G={state:'song',song:0,diff:0,score:0,combo:0,max:0,cnt:[0,0,0],rolls:0,errs:[],auto:false};let chart=null,t0=0,ft=0,clock=0,offset=0,scoreDirty=true;
+try{offset=+localStorage.getItem('dodonka-offset')||0}catch{}
+const setOff=v=>{offset=clamp(Math.round(v*1000)/1000,-.3,.3);try{localStorage.setItem('dodonka-offset',offset)}catch{}$('of').textContent='タイミング '+(offset>0?'+':'')+Math.round(offset*1000)+'ms'};
+const useAC=()=>!window.__manual&&ac&&ac.state==='running',raw=()=>useAC()?ac.currentTime:clock;
+const songT=()=>raw()-t0-(useAC()?(ac.outputLatency||ac.baseLatency||0):0)-(G.auto?0:offset);
+function begin(){G.auto=G.diff===3;chart=build(SONGS[G.song],G.diff);Object.assign(G,{state:'play',score:0,combo:0,max:0,cnt:[0,0,0],rolls:0,errs:[]});ei=0;wake();t0=raw()+.6;G.src=useAC();$('quit').hidden=false;draw()}
+function leave(){G.state='song';chart=null;$('quit').hidden=true;draw()}
+function finish(){G.state='result';G.doneAt=clock;$('quit').hidden=true;G.fix=0;const e=G.errs.sort((a,b)=>a-b);
+  if(!G.auto&&e.length>=12){const m=e[e.length>>1];if(Math.abs(m)>.015){G.fix=m;setOff(offset+m)}}
+  if(rate()>=70)for(let i=0;i<6;i++)setTimeout(()=>firework(),i*260);draw()}
+const rate=()=>chart?100*(G.cnt[0]+G.cnt[1]*.5)/chart.total:0;
+function judge(j){G.cnt[j]++;if(j<2){G.combo++;G.max=Math.max(G.max,G.combo);if(G.combo%25===0)firework()}else G.combo=0;word.material.map=words[j].t;wordT=0;scoreDirty=true}
+function strike(k,hand,v=1,late=0){ // k: D=面 K=縁, late: 何秒前に当たったか
+  drumSound(k,clamp(.5+v*.5));(k==='D'?glowD:glowK).material.opacity=.95;try{pads[hand]?.hapticActuators?.[0]?.pulse?.(k==='D'?.8:.5,k==='D'?45:25)}catch{}
+  if(G.state==='play'){const t=songT()-late;let best=null,d=9;
+    for(const n of chart.notes){if(n.done||n.k!==k)continue;const e=Math.abs(n.t-t);if(e<d){d=e;best=n}if(n.t>t+.2)break}
+    if(best&&d<=CFG.ok){best.done=true;G.errs.push(t-best.t);const j=d<=CFG.perfect?0:1;judge(j);G.score+=(j?500:1000)*(best.big?2:1)+Math.min(G.combo,50)*10;flash.material.color.set(k==='D'?0xff7a3d:0x2fc793);flash.material.opacity=1;spark(k,best.big);return}
+    const r=chart.notes.find(n=>n.k==='r'&&t>n.t-.05&&t<n.end+.05);if(r){r.n++;G.rolls++;G.score+=200;flash.material.color.set(0xffc93d);flash.material.opacity=1;spark(k);scoreDirty=true}return}
+  if(G.state==='song'){if(k==='K')G.song=(G.song+(hand?1:SONGS.length-1))%SONGS.length;else G.state='diff'}
+  else if(G.state==='diff'){if(k==='K')G.diff=(G.diff+(hand?1:4))%5;else if(G.diff===4){G.state='song';G.diff=0}else{begin();return}}
+  else if(G.state==='result'&&clock-G.doneAt>1.2&&k==='D')G.state='song';
+  draw()}
+function draw(){const{g,c,t}=info,T=(s,x,y,z,col='#fff3d6',a='left')=>{g.font=z+'px '+FT;g.textAlign=a;g.fillStyle=col;g.fillText(s,x,y)},box=(x,y,w,h,col)=>{g.fillStyle=col;g.beginPath();g.roundRect(x,y,w,h,24);g.fill()};
+  g.clearRect(0,0,c.width,c.height);scoreDirty=false;const S=SONGS[G.song],st=G.state;
+  if(st==='play'){T(S.name+(G.auto?'（おてほん）':''),20,390,46);T(G.score.toLocaleString(),1196,390,76,'#ffc93d','right');if(G.combo>=5){T(G.combo,608,300,130,'#fff3d6','center');T('コンボ',608,372,44,'#fff3d6','center')}}
+  else{box(0,0,1216,416,'#1a1036');
+    if(st==='result'){const r=rate();T(G.auto?'おてほん おわり':r>=95?'みごと！':r>=70?'いい音！':r>=40?'もうひと叩き！':'練習あるのみ！',40,92,66,'#ffc93d');T(Math.floor(r)+'%',1176,130,120,'#ff7a3d','right');
+      T('スコア '+G.score.toLocaleString(),40,190,50);T('ぴったり '+G.cnt[0]+'　おしい '+G.cnt[1]+'　ミス '+G.cnt[2],40,262,42);T('最大コンボ '+G.max+'　連打 '+G.rolls+(G.cnt[2]===0&&!G.auto?'　ノーミス！':''),40,326,42,'#7fe8c1');
+      T(G.fix?'タイミングを'+Math.round(Math.abs(G.fix)*1000)+'ms補正しました。':'',40,388,34,'#c9b8ff');T('ドン：もどる',1176,388,40,'#ff7a3d','right')}
+    else{const list=st==='song'?SONGS.map(s=>s.name):[...DIFF,'もどる'],sel=st==='song'?G.song:G.diff,n=list.length,w=(1216-40-(n-1)*16)/n;
+      T(st==='song'?'曲をえらぶ':S.name,30,76,52);list.forEach((s,i)=>{const x=20+i*(w+16);box(x,118,w,170,i===sel?'#ff7a3d':'#3a2872');g.font='50px '+FT;const z=Math.min(50,50*(w-28)/g.measureText(s).width);T(s,x+w/2,st==='song'?200:222,z,i===sel?'#1a1036':'#fff3d6','center');if(st==='song')T(SONGS[i].bpm+' BPM',x+w/2,254,32,i===sel?'#1a1036':'#c9b8ff','center')});
+      T('ドン（面）：きめる',30,370,42,'#ff9a68');T('カッ（縁）：左右にうごかす',1186,370,42,'#7fe8c1','right')}}
+  t.needsUpdate=true}
+document.fonts?.load('40px "Yusei Magic"','夜店ドン').then(()=>{words.forEach(w=>w.d());draw()}).catch(()=>{});
+const mat4=new THREE.Matrix4,q0=new Q,sc=new V,ps=new V;
+function gameStep(){
+  const cn={};for(const k in vis)cn[k]=0;const put=(k,x,s,sx=s)=>{if(cn[k]<MAX)vis[k].setMatrixAt(cn[k]++,mat4.compose(ps.set(x,0,0),q0,sc.set(sx,s,1)))};
+  if(G.state==='play'){
+    if(useAC()!==G.src){const T=G.src?clock:ac.currentTime;t0=T-(G.lastRaw-t0);G.src=useAC()} // 音が途中で使えるようになったら時計を引き継ぐ
+    G.lastRaw=raw();
+    if(useAC())while(ei<chart.ev.length&&chart.ev[ei][0]+t0<ac.currentTime+.2){const e=chart.ev[ei++],t=e[0]+t0;if(t>ac.currentTime-.05)play(e,Math.max(t,ac.currentTime))}
+    const t=songT(),v=CFG.speed*(.75+.25*SONGS[G.song].bpm/128)*(G.diff===0?.8:1);
+    for(let b=Math.max(0,Math.ceil((t-.3)/(chart.beat*4)));;b++){const x=X0+(b*chart.beat*4-t)*v;if(x>XR)break;if(x>-1.08)put('b',x,1)}
+    for(const n of chart.notes){const x=X0+(n.t-t)*v;if(x>XR+.05)break;
+      if(n.k==='r'){const a=Math.max(-1.08,x),b=Math.min(XR,X0+(n.end-t)*v);if(b>a)put('r',(a+b)/2,1,b-a);
+        if(G.auto&&t>n.t&&t<n.end&&t-(n.la||0)>.11){n.la=t;swing(autoHand^=1,'D');strike('D',autoHand,.6)}continue}
+      if(G.auto&&!n.done&&t>=n.t){swing(autoHand^=1,n.k);strike(n.k,autoHand,.8)}
+      if(!n.done&&t-n.t>CFG.ok+.02){n.done=n.miss=true;judge(2)}
+      if((n.done&&!n.miss)||x<-1.02)continue;const s=(n.big?1.45:1)*clamp((XR-x)*12)*clamp((x+1.06)*14);put(n.k+'b',x,s);put(n.k,x,s);put(n.k+'c',x,s)}
+    if(t>chart.len)finish();else if(scoreDirty)draw()}
+  for(const k in vis){vis[k].count=cn[k];vis[k].instanceMatrix.needsUpdate=true}}
+let autoHand=0;
+
+/* ===== 火花と花火 ===== */
+const NP=420,parts=Array.from({length:NP},()=>({p:new V,v:new V,l:0,s:.01,d:1,g:0})),pm=new THREE.InstancedMesh(new THREE.OctahedronGeometry(1),flat(0xffffff),NP),col=new THREE.Color;pm.frustumCulled=false;scene.add(pm);for(let i=0;i<NP;i++)pm.setColorAt(i,col);let pi=0;
+function emit(p,v,s,d,g,c){const i=pi=(pi+1)%NP,o=parts[i];o.p.copy(p);o.v.copy(v);o.s=s;o.l=1;o.d=d;o.g=g;pm.setColorAt(i,col.set(c));pm.instanceColor.needsUpdate=true}
+const rnd=()=>new V(Math.random()-.5,Math.random()-.5,Math.random()-.5).normalize();
+function spark(k,big){const p=new V(X0,LY,LZ+.03);for(let i=0;i<(big?18:8);i++){const v=rnd().multiplyScalar(.7);v.z*=.2;emit(p,v,big?.014:.01,2.6,.6,k==='D'?0xff9a4d:0x5fe0b0)}}
+function firework(){const c=[0xffc93d,0xff7a3d,0x5fe0b0,0xff8fc0,0xfff3d6][Math.random()*5|0],p=new V((Math.random()-.5)*6,3.4+Math.random()*1.3,-7);for(let i=0;i<60;i++)emit(p,rnd().multiplyScalar(i<42?2.1:1.1),.045,.75,.7,i<42?c:0xffffff)}
+function partStep(dt){parts.forEach((o,i)=>{if(o.l>0){o.l=Math.max(0,o.l-dt*o.d);o.v.y-=o.g*dt;o.v.multiplyScalar(1-dt*.9);o.p.addScaledVector(o.v,dt)}pm.setMatrixAt(i,mat4.compose(o.p,q0,sc.setScalar(o.s*o.l)))});pm.instanceMatrix.needsUpdate=true}
+
+/* ===== バチの動き（VR以外） ===== */
+const anim=[{t:9,p:new V},{t:9,p:new V}];
+function swing(i,k,p){const a=anim[i];a.t=0;a.p.copy(p||(k==='D'?new V(i?.055:-.055,0,.02):new V(i?.215:-.215,0,.02)))}
+function placeStick(i,tip,dir){bachi[i].position.copy(tip);bachi[i].quaternion.setFromUnitVectors(new V(0,0,1),dir)}
+function idleSticks(dt){for(let i=0;i<2;i++){const a=anim[i],s=i?1:-1;a.t+=dt;const u=clamp(a.t/.16),e=u*u*(3-2*u),tip=a.p.clone().lerp(new V(s*.12,.17,.1),e);tip.y=Math.max(.012,tip.y);
+  placeStick(i,drum.localToWorld(tip),new V(s*.42,.25+.35*e,.85).normalize())}}
+
+/* ===== 入力: Quest ===== */
+const pads=[null,null],sticks=[0,1].map(()=>({on:false,prev:new V,armed:false}));let placed=false,base=null,isAR=false,bHeld=false;
+function place(frame){const o=frame.getViewerPose(base);if(!o)return;const{position:p,orientation:r}=o.transform,f=new V(0,0,-1).applyQuaternion(new Q(r.x,r.y,r.z,r.w)),q=new Q().setFromAxisAngle(new V(0,1,0),Math.atan2(-f.x,-f.z)),t=new V(p.x,p.y,p.z).sub(HEAD.clone().applyQuaternion(q));
+  renderer.xr.setReferenceSpace(base.getOffsetReferenceSpace(new XRRigidTransform({x:t.x,y:t.y,z:t.z},{x:q.x,y:q.y,z:q.z,w:q.w})));sticks.forEach(s=>s.on=false);placed=true}
+const HJ=['wrist','index-finger-phalanx-proximal','middle-finger-phalanx-proximal','pinky-finger-phalanx-proximal','middle-finger-phalanx-intermediate'];
+function xrInput(frame,dt){if(!placed){place(frame);return}const sp=renderer.xr.getReferenceSpace();let quit=false;const seen=[false,false];
+  for(const s of frame.session.inputSources){const i=s.handedness==='left'?0:s.handedness==='right'?1:-1;if(i<0)continue;pads[i]=s.gamepad;let pos,dir;
+    if(s.hand){const j=HJ.map(n=>frame.getJointPose?.(s.hand.get(n),sp)?.transform.position);if(j.some(x=>!x))continue;const[w,a,m,b,k]=j.map(p=>new V(p.x,p.y,p.z));
+      pos=m.clone().add(k).multiplyScalar(.5);dir=m.clone().sub(w).normalize().multiplyScalar(.8).add(a.sub(b).normalize().multiplyScalar(.55)).normalize()}
+    else if(s.gamepad){const p=frame.getPose(s.gripSpace||s.targetRaySpace,sp),r=frame.getPose(s.targetRaySpace,sp);if(!p||!r)continue;pos=new V().copy(p.transform.position);dir=new V(0,0,-1).applyQuaternion(new Q().copy(r.transform.orientation));if(s.gamepad.buttons[5]?.pressed)quit=true}
+    else continue;seen[i]=true;const tip=pos.clone().addScaledVector(dir,CFG.stick),l=drum.worldToLocal(tip.clone()),S=sticks[i];
+    if(S.on){const y0=S.prev.y,y1=l.y;if(y1>.02)S.armed=true;
+      if(S.armed&&y1<=0&&y0>y1){const f=clamp(y0/(y0-y1)),x=S.prev.x+(l.x-S.prev.x)*f,z=S.prev.z+(l.z-S.prev.z)*f,r=Math.hypot(x,z),v=(y0-y1)/dt;S.armed=false;
+        if(v>CFG.minSpeed&&r<CFG.rim){const k=r<CFG.center?'D':'K';strike(k,G.state==='play'?i:x>0?1:0,clamp(v/4),(1-f)*dt)}}}
+    S.prev.copy(l);S.on=true;
+    if(l.y<0&&l.y>-.2&&Math.hypot(l.x,l.z)<.3){l.y=.008;drum.localToWorld(tip.copy(l))} // 見た目は革の上で止める
+    placeStick(i,tip,dir.negate())}
+  seen.forEach((v,i)=>{bachi[i].visible=v;if(!v)sticks[i].on=false});if(quit&&!bHeld&&G.state!=='song')leave();bHeld=quit}
+
+/* ===== 入力: キー・タッチ ===== */
+const KEY={KeyD:['K',0],KeyF:['D',0],KeyJ:['D',1],KeyK:['K',1],ArrowLeft:['K',0],ArrowRight:['K',1],Enter:['D',1]};
+addEventListener('keydown',e=>{if(e.code==='Escape'&&G.state!=='song'){leave();return}const k=KEY[e.code];if(!k||e.repeat||(e.code==='Enter'&&e.target.tagName==='BUTTON'))return;wake();if(G.auto&&G.state==='play')return;swing(k[1],k[0]);strike(k[0],k[1])});
+const ray=new THREE.Raycaster;
+$('c').addEventListener('pointerdown',e=>{e.preventDefault();wake();if(G.auto&&G.state==='play')return;ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera);
+  const n=new V(0,1,0).applyQuaternion(drum.quaternion),p=new V;if(!ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n,drum.position),p))return;drum.worldToLocal(p);const r=Math.hypot(p.x,p.z);if(r>.6)return;
+  const h=p.x>0?1:0,k=r<CFG.center?'D':'K';if(r>.25)p.multiplyScalar(.25/r);p.y=0;swing(h,k,p);strike(k,h)});
+$('quit').onclick=e=>{leave();e.target.blur()};$('om').onclick=e=>{setOff(offset-.01);e.target.blur()};$('op').onclick=e=>{setOff(offset+.01);e.target.blur()};
+
+/* ===== ループ ===== */
+function resize(){if(renderer.xr.isPresenting)return;const a=innerWidth/innerHeight;camera.aspect=a;renderer.setSize(innerWidth,innerHeight);layout(false);const D=Math.max(3,1.2/(.445*a));camera.position.set(0,1.3+.12*D,D+LZ);camera.lookAt(0,1.22,LZ);camera.updateProjectionMatrix()}
+addEventListener('resize',resize);
+function step(dt,frame){clock+=dt;drum.updateMatrixWorld();const xr=frame&&renderer.xr.isPresenting;if(xr){xrInput(frame,dt)}gameStep();if(!xr||(G.auto&&G.state==='play')){bachi.forEach(b=>b.visible=true);idleSticks(dt)}
+  for(const g of[glowD,glowK])g.material.opacity+=((g===glowD?.16:.07)-g.material.opacity)*Math.min(1,dt*11);flash.material.opacity*=Math.exp(-dt*11);
+  wordT+=dt;word.visible=wordT<.45;word.position.y=.22+Math.min(wordT,.12)*.35;partStep(dt)}
+let last=0;renderer.setAnimationLoop((t,frame)=>{const dt=clamp((t-last)/1000,.001,.1);last=t;if(!window.__manual)step(dt,frame);renderer.render(scene,camera)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&G.state==='play'&&!renderer.xr.isPresenting)leave()});
+window.__drum={step,G,strike,build,SONGS,chart:()=>chart,songT,render:()=>renderer.render(scene,camera)};
+
+/* ===== VR / MR ===== */
+async function enter(mode){wake();try{const s=await navigator.xr.requestSession(mode,{requiredFeatures:['local-floor'],optionalFeatures:['hand-tracking']});isAR=mode==='immersive-ar';room.visible=!isAR;placed=false;layout(true);leave();
+    renderer.xr.setReferenceSpaceType('local-floor');renderer.xr.setFoveation(1);s.addEventListener('end',()=>{room.visible=true;pads.fill(null);leave();setTimeout(resize,50)});
+    await renderer.xr.setSession(s);base=renderer.xr.getReferenceSpace();base.addEventListener?.('reset',()=>placed=false)}catch(e){$('msg').textContent='VRを始められませんでした（'+e.message+'）'}}
+$('vr').onclick=()=>enter('immersive-vr');$('ar').onclick=()=>enter('immersive-ar');
+setOff(offset);resize();draw();
+{const ok=m=>navigator.xr?navigator.xr.isSessionSupported(m).catch(()=>false):Promise.resolve(false),[v,a]=await Promise.all([ok('immersive-vr'),ok('immersive-ar')]);$('vr').hidden=!v;$('ar').hidden=!a;
+ $('msg').textContent=v||a?'面がドン、縁がカッ。バチを振って叩いてね。':matchMedia('(pointer:coarse)').matches?'太鼓の真ん中がドン、縁がカッ。':'F・J がドン、D・K がカッ。太鼓のクリックでも。'}
+</script></body></html>
