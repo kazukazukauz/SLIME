@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>どつきサンドバッグ</title>
+<meta name="claude:search" content="吊り下がった赤いサンドバッグを殴って遊ぶVRボクシング・フィットネス風の物理トイ。殴ると凹んで揺れ、パンチの推定速度・回数・コンボが出る。30秒チャレンジつき。Meta QuestのWebXR（VR・パススルーMR、素手、コントローラー）とマウス・タッチ・キーボードに対応。青いリングの中に顔つきの赤いバッグ。punching bag, boxing.">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#2a5bd0;color:#fff;font:700 16px/1.5 "Dela Gothic One","Hiragino Kaku Gothic StdN","BIZ UDPGothic",sans-serif}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+header{position:fixed;top:16px;left:20px;right:20px;pointer-events:none}
+h1{margin:0;font-size:clamp(28px,5vw,46px);line-height:1.1;font-weight:400}
+p{margin:6px 0 0;max-width:30em;font-family:"BIZ UDPGothic","Hiragino Sans",sans-serif}
+dl{position:fixed;left:20px;top:50%;transform:translateY(-50%);margin:0;padding:14px 18px 4px;background:#12235c;border-radius:8px;pointer-events:none}
+dt{font:700 14px "BIZ UDPGothic","Hiragino Sans",sans-serif}
+dd{margin:0 0 12px;font-size:clamp(28px,5vw,48px);line-height:1.05;font-variant-numeric:tabular-nums}
+dd small{font-size:.45em}
+nav{position:fixed;left:16px;right:16px;bottom:18px;display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+button{min-height:48px;padding:0 20px;border:0;border-radius:8px;font:700 16px "BIZ UDPGothic","Hiragino Sans",sans-serif;background:#fff;color:#12235c;cursor:pointer;touch-action:manipulation}
+button.xr{background:#ffd21f}
+button:active{transform:translateY(2px)}
+button:focus-visible{outline:3px solid #ffd21f;outline-offset:3px}
+@media(max-width:640px){dl{top:112px;right:20px;transform:none;display:grid;grid-template-rows:auto auto;grid-auto-flow:column;gap:0 16px;padding:8px 14px}dd{margin:0;font-size:26px}}
+[hidden]{display:none!important}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&display=swap">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js"}}</script>
+</head><body>
+<canvas id="c"></canvas>
+<header><h1>どつきサンドバッグ</h1><p id="msg">読み込み中…</p></header>
+<dl><dt id="l1">パンチ</dt><dd id="n">0</dd><dt>いまの速さ</dt><dd><span id="sp">0</span> <small>km/h</small></dd><dt>最速</dt><dd><span id="mx">0</span> <small>km/h</small></dd></dl>
+<nav>
+<button id="vr" class="xr" hidden>VRで殴る</button>
+<button id="ar" class="xr" hidden>自分の部屋に吊るす</button>
+<button id="go">30秒チャレンジ</button>
+<button id="reset">リセット</button>
+<button id="snd" aria-pressed="true">音: オン</button>
+</nav>
+<script type="module">
+import * as THREE from 'three';
+const V=THREE.Vector3,Q=THREE.Quaternion,$=i=>document.getElementById(i),clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+
+/* ===== 調整用の値 ===== */
+const CFG={
+  radius:.17, height:1.0,  // バッグの大きさ (m)
+  mass:14,                 // 重さ。小さいほど大きく揺れる
+  swing:.55,               // 揺れの収まりやすさ
+  dent:.06,                // 凹みの深さ (m)
+  minSpeed:.9,             // これより遅い接触はパンチに数えない (m/s)
+  distance:.78             // 開始時の、頭からバッグ中心までの距離 (m)
+};
+const PIVOT=new V(0,2.35,0),L=1.15,FIST=.055,HEAD=new V(0,1.55,CFG.distance);
+
+/* ===== 画面 ===== */
+const renderer=new THREE.WebGLRenderer({canvas:$('c'),antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.xr.enabled=true;
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(45,1,.02,40),room=new THREE.Group;scene.add(room);
+const std=(c,r=.6)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
+const mesh=(g,m,p,parent=scene)=>{const o=new THREE.Mesh(g,m);if(p)o.position.set(...p);parent.add(o);return o};
+{ // リング
+  mesh(new THREE.SphereGeometry(12,32,20),new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,
+    vertexShader:'varying vec3 p;void main(){p=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader:'varying vec3 p;void main(){vec3 a=vec3(.09,.17,.50),b=vec3(.17,.37,.83),c=vec3(.10,.22,.62);float s=step(.5,fract(atan(p.z,p.x)*3.8197));vec3 k=mix(a,b,smoothstep(-.3,.25,p.y));k=mix(k,c,smoothstep(.3,1.,p.y));gl_FragColor=vec4(k+s*.018,1.);}'}),null,room);
+  const f=mesh(new THREE.BoxGeometry(5,.1,5),std(0xe9e4d6,.9),[0,-.05,0],room);f.receiveShadow=true;
+  const ring=mesh(new THREE.RingGeometry(.75,.82,64),new THREE.MeshBasicMaterial({color:0xd8262c}),[0,.003,0],room);ring.rotation.x=-Math.PI/2;
+  const post=new THREE.CylinderGeometry(.05,.05,1.35,16),rope=new THREE.CylinderGeometry(.016,.016,4.4,10);
+  for(let i=0;i<4;i++){const a=i*Math.PI/2+Math.PI/4;mesh(post,std(i%2?0xffd21f:0xd8262c),[Math.cos(a)*3.1,.65,Math.sin(a)*3.1],room)}
+  [[.5,0xffffff],[.85,0xd8262c],[1.2,0xffffff]].forEach(([y,c])=>{for(let i=0;i<4;i++){const a=i*Math.PI/2,o=mesh(rope,std(c),[Math.cos(a)*2.19,y,Math.sin(a)*2.19],room);o.rotation.set(Math.PI/2,0,0);if(i%2)o.rotation.set(0,0,Math.PI/2)}});
+}
+scene.add(new THREE.HemisphereLight(0xffffff,0x8ea2d8,1.5));
+const sun=new THREE.DirectionalLight(0xffffff,2.4);sun.position.set(1.2,3.6,2);sun.target.position.set(0,1,0);sun.castShadow=true;
+sun.shadow.mapSize.set(1024,1024);sun.shadow.radius=5;sun.shadow.normalBias=.01;Object.assign(sun.shadow.camera,{left:-1.3,right:1.3,top:1.6,bottom:-1.6,near:.5,far:7});scene.add(sun,sun.target);
+
+/* ===== バッグ ===== */
+function face(hit){ // 顔と帯を描いたテクスチャ
+  const c=document.createElement('canvas');c.width=1024;c.height=1024;const g=c.getContext('2d');
+  g.fillStyle='#d8262c';g.fillRect(0,0,1024,1024);g.fillStyle='#f7f1e1';g.fillRect(0,96,1024,40);g.fillRect(0,888,1024,40);
+  g.fillStyle='#a81a22';for(let x=0;x<1024;x+=256)g.fillRect(x,0,5,1024);
+  const X=512,Y=360;g.strokeStyle=g.fillStyle='#2a0a12';g.lineWidth=15;g.lineCap=g.lineJoin='round';
+  // バッグの周は約1.07m、高さ1mなので縦横はほぼ同じ縮尺
+  if(hit){for(const s of[-1,1]){g.beginPath();g.moveTo(X+s*82,Y-26);g.lineTo(X+s*42,Y);g.lineTo(X+s*82,Y+26);g.stroke()}g.beginPath();g.ellipse(X,Y+78,24,30,0,0,7);g.fill()}
+  else{for(const s of[-1,1]){g.beginPath();g.ellipse(X+s*60,Y,15,21,0,0,7);g.fill();g.beginPath();g.moveTo(X+s*88,Y-52);g.lineTo(X+s*36,Y-38);g.stroke()}g.beginPath();g.moveTo(X-30,Y+72);g.quadraticCurveTo(X,Y+56,X+30,Y+72);g.stroke()}
+  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t}
+const faces=[face(false),face(true)];
+const R=CFG.radius,H=CFG.height,ND=8,dents=Array.from({length:ND},()=>new THREE.Vector4(0,0,0,0)),dv=new Float32Array(ND);
+const mat=new THREE.MeshStandardMaterial({map:faces[0],roughness:.42});
+const warp=s=>{s.uniforms.dents={value:dents};s.vertexShader='uniform vec4 dents['+ND+'];\n'+s.vertexShader
+  .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
+   vec3 inw=normalize(vec3(-position.x,0.,-position.z)+vec3(1e-5));vec3 gradD=vec3(0.);float dep=0.;
+   for(int i=0;i<${ND};i++){vec3 e=position-dents[i].xyz;float w=dents[i].w*exp(-dot(e,e)/.0085);dep+=w;gradD+=e*(-2./.0085)*w;}
+   objectNormal=normalize(objectNormal+gradD*.9);`)
+  .replace('#include <begin_vertex>','vec3 transformed=position+inw*dep;');};
+mat.onBeforeCompile=warp;
+const bag=new THREE.Group;scene.add(bag);
+{ const pts=[];const h=H/2;for(let i=0;i<=5;i++){const a=i/5*Math.PI/2;pts.push([R-.03+.03*Math.sin(a),-h+.03-.03*Math.cos(a)])}
+  for(let i=1;i<60;i++)pts.push([R,-h+.03+(H-.06)*i/60]);for(let i=0;i<=5;i++){const a=i/5*Math.PI/2;pts.push([R-.03+.03*Math.cos(a),h-.03+.03*Math.sin(a)])}
+  const g=new THREE.LatheGeometry([[0,-h],...pts,[0,h]].map(p=>new THREE.Vector2(...p)),96,Math.PI);
+  const uv=g.attributes.uv,po=g.attributes.position;for(let i=0;i<uv.count;i++)uv.setY(i,po.getY(i)/H+.5);
+  const m=mesh(g,mat,null,bag);m.castShadow=true;m.frustumCulled=false;
+  const steel=new THREE.MeshStandardMaterial({color:0xc9d2e6,roughness:.35,metalness:.3});
+  for(let i=0;i<4;i++){const a=i*Math.PI/2+.78,o=mesh(new THREE.CylinderGeometry(.006,.006,.27,8),steel,[Math.cos(a)*R*.42,h+.12,Math.sin(a)*R*.42],bag);o.quaternion.setFromUnitVectors(new V(0,1,0),new V(-Math.cos(a)*R*.8,.24,-Math.sin(a)*R*.8).normalize())}
+  const link=new THREE.TorusGeometry(.017,.0045,8,16),n=13;for(let i=0;i<n;i++){const o=mesh(link,steel,[0,h+.25+i*(L-h-.25)/n,0],bag);o.scale.y=1.35;o.rotation.y=i%2*Math.PI/2}
+  mesh(new THREE.CylinderGeometry(.09,.09,.03,24),steel,[0,PIVOT.y+.02,0]);
+}
+const st={d:new V(0,-1,0),w:new V,tw:0,twv:0,c:new V,q:new Q,hurt:0};
+const DOWN=new V(0,-1,0),t1=new V,t2=new V;
+function pose(){st.c.copy(PIVOT).addScaledVector(st.d,L);st.q.setFromUnitVectors(DOWN,st.d).multiply(new Q().setFromAxisAngle(new V(0,1,0),st.tw));bag.position.copy(st.c);bag.quaternion.copy(st.q)}
+function push(point,J){t1.subVectors(point,PIVOT);t2.crossVectors(t1,J).multiplyScalar(1/(CFG.mass*L*L));
+  const along=t2.dot(st.d);t2.addScaledVector(st.d,-along);st.w.add(t2);
+  t1.subVectors(point,st.c);st.twv-=clamp(t2.crossVectors(t1,J).dot(st.d)*1.6,-5,5)}
+function swing(dt){
+  t1.crossVectors(st.d,DOWN).multiplyScalar(9.8/L*dt);st.w.add(t1).multiplyScalar(Math.exp(-CFG.swing*dt));if(st.w.length()>5)st.w.setLength(5);
+  st.d.add(t1.crossVectors(st.w,st.d).multiplyScalar(dt)).normalize();
+  if(st.d.y>-.45){st.d.y=-.45;st.d.normalize();st.w.multiplyScalar(.3)}
+  st.twv=(st.twv-st.tw*5*dt)*Math.exp(-1.3*dt);st.tw+=st.twv*dt;
+  for(let i=0;i<ND;i++){dv[i]+=(-dents[i].w*520-dv[i]*17)*dt;dents[i].w=clamp(dents[i].w+dv[i]*dt,-.02,.09)}
+  st.hurt-=dt;mat.map=faces[st.hurt>0?1:0];pose()}
+
+/* ===== グローブ ===== */
+class Glove{
+  constructor(side){this.side=side;this.on=false;this.p=new V;this.prev=new V;this.q=new Q;this.v=new V;this.sp=0;this.inside=false;this.hist=[];
+    const g=this.g=new THREE.Group;scene.add(g);const y=std(0xffd21f,.35),w=std(0xffffff,.7);
+    const a=mesh(new THREE.SphereGeometry(.062,24,18),y,[0,0,.0],g);a.scale.set(.95,.9,1.12);
+    const b=mesh(new THREE.SphereGeometry(.05,20,14),y,[0,.006,.05],g);b.scale.set(1.05,.9,1.2);
+    const t=mesh(new THREE.CapsuleGeometry(.021,.045,6,12),y,[-side*.052,.012,.012],g);t.rotation.set(Math.PI/2,0,side*.25);
+    const c=mesh(new THREE.CylinderGeometry(.042,.047,.07,24),w,[0,0,.125],g);c.rotation.x=Math.PI/2;
+    g.traverse(o=>o.castShadow=true)}
+  begin(){this.was=this.on;this.on=false;this.prev.copy(this.p)}
+  set(p,q,dt){this.p.copy(p);this.q.copy(q);this.on=true;if(!this.was){this.prev.copy(p);this.hist=[];this.inside=true}
+    this.v.subVectors(this.p,this.prev).divideScalar(dt);this.hist.push(this.v.length());if(this.hist.length>4)this.hist.shift();
+    this.sp=Math.min(16,[...this.hist].sort((a,b)=>b-a)[this.hist.length>2?1:0])} // 計測の飛びをよけて2番目に速い値を使う
+  gap(p,n){ // バッグ表面までのすきま（負なら食い込み）
+    t1.subVectors(p,st.c);const s=-t1.dot(st.d);n.copy(t1).addScaledVector(st.d,s);const r=n.length()+1e-6;n.multiplyScalar(1/r);this.s=s;
+    return Math.max(r-R-FIST,Math.abs(s)-H/2-FIST*.4)}
+  collide(dt){this.g.visible=this.on;if(!this.on)return;const n=new V,p=new V,N=5;let g=0;
+    for(let k=1;k<=N;k++){p.lerpVectors(this.prev,this.p,k/N);g=this.gap(p,n);
+      if(g<0&&!this.inside){this.inside=true;const vn=-this.v.dot(n);if(this.sp>CFG.minSpeed&&vn>this.sp*.2)hit(this,p,n)}
+      if(g>.02)this.inside=false}
+    this.g.position.copy(this.p);this.g.quaternion.copy(this.q);
+    if(g<0){const deep=Math.min(-g,.35);if(Math.abs(this.s)<H/2){if(deep>.03)push(this.p,n.clone().multiplyScalar(-(deep-.03)*170*dt*CFG.mass/14));
+      this.g.position.addScaledVector(n,Math.max(0,deep-.035))}}}
+}
+const gloves=[new Glove(-1),new Glove(1)];
+
+/* ===== パンチ ===== */
+const game={n:0,speed:0,max:0,combo:0,last:-9,sum:0,mode:'free',t:0,best:0};
+try{game.best=+localStorage.getItem('sandbag-best-30')||0}catch{}
+let clock=0,di=0;
+function hit(G,p,n){const v=G.sp,k=clamp(v/9);
+  push(p,G.v.clone().setLength(Math.min(v,12)*2.3));
+  const local=p.clone().sub(st.c).applyQuaternion(st.q.clone().invert());const r=Math.hypot(local.x,local.z)+1e-6;
+  di=(di+1)%ND;dents[di].set(local.x/r*R,clamp(local.y,-H/2,H/2),local.z/r*R,.012);dv[di]=CFG.dent*(.35+k*.9)*36;
+  st.hurt=.22+k*.35;burst(p.clone().addScaledVector(n,-FIST*.6),n,k);thud(k);
+  try{G.pad?.hapticActuators?.[0]?.pulse?.(.35+k*.65,40+k*70)}catch{}
+  if(game.mode==='ready'||game.mode==='done')return;
+  game.combo=clock-game.last<1.1?game.combo+1:1;game.last=clock;game.n++;game.speed=v*3.6;game.sum+=v*3.6;game.max=Math.max(game.max,game.speed);show()}
+function zero(){Object.assign(game,{n:0,speed:0,max:0,combo:0,sum:0,last:-9})}
+function start(){zero();game.mode='ready';game.t=3;beep(500);show()}
+function tick(dt){clock+=dt;if(game.mode==='free'||game.mode==='done'){if(game.mode==='done'&&(game.t-=dt)<0){game.mode='free';zero();show()}return}
+  const o=Math.ceil(game.t);game.t-=dt;if(game.mode==='ready'&&Math.ceil(game.t)!==o)beep(game.t>0?500:900);
+  if(game.t<=0){if(game.mode==='ready'){game.mode='run';game.t=30}
+    else{game.mode='done';game.t=12;game.record=game.n>game.best;if(game.record){game.best=game.n;try{localStorage.setItem('sandbag-best-30',game.best)}catch{}}beep(900);setTimeout(()=>beep(1200),180)}}
+  if(Math.ceil(game.t)!==o)show()}
+
+/* ===== 記録ボード ===== */
+const bc=document.createElement('canvas');bc.width=768;bc.height=640;const bx=bc.getContext('2d'),btex=new THREE.CanvasTexture(bc);btex.colorSpace=THREE.SRGBColorSpace;
+const board=mesh(new THREE.PlaneGeometry(.66,.55),new THREE.MeshBasicMaterial({map:btex}),[-.72,1.55,-.45]);board.rotation.y=.62;
+const FT='"Dela Gothic One","Hiragino Kaku Gothic StdN",sans-serif';
+function show(){const m=game.mode,r=Math.round,T=(s,x,y,z,c='#12235c',a='left')=>{bx.fillStyle=c;bx.textAlign=a;bx.font=z+'px '+FT;bx.fillText(s,x,y)};
+  bx.fillStyle='#fff';bx.fillRect(0,0,768,640);bx.fillStyle=m==='run'?'#d8262c':'#12235c';bx.fillRect(0,0,768,120);
+  T(m==='ready'?'かまえて！ '+Math.ceil(game.t):m==='run'?'のこり '+Math.ceil(game.t)+'秒':m==='done'?(game.record?'新記録！':'おつかれ！'):'フリー',40,82,58,'#fff');
+  T('パンチ',40,190,36);T(game.n,40,330,150,'#d8262c');T(game.combo>2&&m!=='done'?game.combo+'連打':'',728,330,60,'#12235c','right');
+  T(m==='done'?'平均':'いま',40,420,34);T(r(m==='done'?game.sum/Math.max(1,game.n):game.speed)+' km/h',728,424,58,'#12235c','right');
+  T('最速',40,505,34);T(r(game.max)+' km/h',728,509,58,'#12235c','right');T('30秒ベスト',40,590,34);T(game.best+' 発',728,594,58,'#12235c','right');btex.needsUpdate=true;
+  $('n').textContent=game.n;$('sp').textContent=r(game.speed);$('mx').textContent=r(game.max);
+  $('l1').textContent=m==='ready'?'かまえて！ '+Math.ceil(game.t):m==='run'?'パンチ（のこり'+Math.ceil(game.t)+'秒）':m==='done'?(game.record?'新記録！':'結果'):'パンチ';
+  $('go').textContent=m==='run'||m==='ready'?'やめる':'30秒チャレンジ'}
+document.fonts?.load('40px "Dela Gothic One"','パンチ').then(()=>show()).catch(()=>{});
+// VR内の開始ボタン（拳で押す）
+const lc=document.createElement('canvas');lc.width=lc.height=256;{const g=lc.getContext('2d');g.fillStyle='#ffd21f';g.fillRect(0,0,256,256);g.fillStyle='#12235c';g.textAlign='center';g.font='900 78px sans-serif';g.fillText('30秒',128,125);g.font='900 44px sans-serif';g.fillText('スタート',128,185)}
+const lt=new THREE.CanvasTexture(lc);lt.colorSpace=THREE.SRGBColorSpace;
+const pad3=mesh(new THREE.CylinderGeometry(.075,.075,.04,40).rotateY(Math.PI/2),[std(0xc99b00),new THREE.MeshBasicMaterial({map:lt}),std(0xc99b00)],[.6,1.2,CFG.distance-.5]);
+pad3.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(...(()=>{const y=new V(-.62,.2,.5).normalize(),z=new V(0,1,0).cross(y).cross(y).normalize(),x=new V().crossVectors(y,z);return[x,y,z]})()));pad3.visible=false;
+let padHeld=true;
+function padTick(){if(!renderer.xr.isPresenting)return;const near=gloves.some(g=>g.on&&g.p.distanceTo(pad3.position)<.115);if(near&&!padHeld)toggle();padHeld=near;pad3.scale.setScalar(near?.9:1)}
+const toggle=()=>{if(game.mode==='run'||game.mode==='ready'){game.mode='free';zero();show()}else start()};
+
+/* ===== 火花 ===== */
+const NP=90,parts=Array.from({length:NP},()=>({p:new V,v:new V,l:0,s:1})),pm=new THREE.InstancedMesh(new THREE.OctahedronGeometry(1),new THREE.MeshBasicMaterial(),NP);pm.frustumCulled=false;scene.add(pm);
+for(let i=0;i<NP;i++)pm.setColorAt(i,new THREE.Color([0xffd21f,0xffffff,0xff8a1f][i%3]));let pi=0;
+function burst(p,n,k){for(let i=0;i<4+k*14;i++){const o=parts[pi=(pi+1)%NP];o.p.copy(p);o.v.set(Math.random()-.5,Math.random()-.3,Math.random()-.5).multiplyScalar(2+k*3).addScaledVector(n,.7+k);o.l=1;o.s=.006+k*.012*Math.random()}}
+function drawParts(dt){const m=new THREE.Matrix4,q=new Q,s=new V;parts.forEach((o,i)=>{o.l=Math.max(0,o.l-dt*2.8);o.v.y-=6*dt;o.p.addScaledVector(o.v,dt);pm.setMatrixAt(i,m.compose(o.p,q,s.setScalar(o.s*o.l)))});pm.instanceMatrix.needsUpdate=true}
+
+/* ===== 音 ===== */
+let ac,noise,soundOn=true;
+const wake=()=>{try{if(!ac){ac=new AudioContext;noise=ac.createBuffer(1,ac.sampleRate*.4,ac.sampleRate);const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}if(ac.state==='suspended')ac.resume().catch(()=>{})}catch{}};
+const ready=()=>ac&&ac.state==='running'&&soundOn;
+function env(v,d){const g=ac.createGain();g.gain.setValueAtTime(v,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);g.connect(ac.destination);return g}
+function thud(k){if(!ready())return;const t=ac.currentTime,o=ac.createOscillator(),n=ac.createBufferSource(),f=ac.createBiquadFilter();
+  o.frequency.setValueAtTime(150+k*50,t);o.frequency.exponentialRampToValueAtTime(48,t+.14);o.connect(env(.35+k*.5,.2+k*.12));o.start(t);o.stop(t+.35);
+  n.buffer=noise;f.type='lowpass';f.frequency.setValueAtTime(900+k*4200,t);f.frequency.exponentialRampToValueAtTime(300,t+.09);n.connect(f).connect(env(.18+k*.4,.07+k*.05));n.start(t);n.stop(t+.15)}
+function beep(f){if(!ready())return;const o=ac.createOscillator();o.type='triangle';o.frequency.value=f;o.connect(env(.2,.18));o.start();o.stop(ac.currentTime+.2)}
+
+/* ===== 入力: Quest ===== */
+let placed=false,base=null,isAR=false,held=false;
+function place(frame){const ps=frame.getViewerPose(base);if(!ps)return;const{position:o,orientation:r}=ps.transform;
+  const f=new V(0,0,-1).applyQuaternion(new Q(r.x,r.y,r.z,r.w)),q=new Q().setFromAxisAngle(new V(0,1,0),Math.atan2(-f.x,-f.z)),t=new V(o.x,o.y,o.z).sub(HEAD.clone().applyQuaternion(q));
+  renderer.xr.setReferenceSpace(base.getOffsetReferenceSpace(new XRRigidTransform({x:t.x,y:t.y,z:t.z},{x:q.x,y:q.y,z:q.z,w:q.w})));
+  room.position.y=clamp(-t.y,-.6,.4);placed=true}
+const J=['wrist','index-finger-phalanx-proximal','middle-finger-phalanx-proximal','pinky-finger-phalanx-proximal','middle-finger-phalanx-intermediate'];
+function xrInput(frame,dt){if(!placed){place(frame);return}const sp=renderer.xr.getReferenceSpace();let press=false;
+  for(const s of frame.session.inputSources){const i=s.handedness==='left'?0:s.handedness==='right'?1:-1;if(i<0)continue;const G=gloves[i];G.pad=s.gamepad;
+    if(s.hand){const j=J.map(n=>frame.getJointPose?.(s.hand.get(n),sp)?.transform.position);if(j.some(x=>!x))continue;const[w,a,m,b,k]=j.map(p=>new V(p.x,p.y,p.z));
+      const z=w.clone().sub(m).normalize(),x=b.sub(a).multiplyScalar(G.side).normalize(),y=new V().crossVectors(z,x).normalize();x.crossVectors(y,z);
+      G.set(m.add(k).multiplyScalar(.5),new Q().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x,y,z)),dt)}
+    else if(s.gamepad){const p=frame.getPose(s.gripSpace||s.targetRaySpace,sp),r=frame.getPose(s.targetRaySpace,sp);if(!p||!r)continue;const q=new Q().copy(r.transform.orientation);
+      G.set(new V(0,0,-.035).applyQuaternion(q).add(p.transform.position),q.multiply(new Q().setFromAxisAngle(new V(0,0,1),-G.side*.9)),dt);if(s.gamepad.buttons[4]?.pressed)press=true}}
+  if(press&&!held)toggle();held=press}
+
+/* ===== 入力: マウス・タッチ・キー ===== */
+const sw=[null,null],home=[new V(-.2,1.2,.8),new V(.2,1.2,.8)],cur=home.map(v=>v.clone()),ray=new THREE.Raycaster;let turnHand=0,downAt=0;
+function jab(i,x,y,power){if(sw[i])i=1-i;if(sw[i])return;const from=cur[i].clone(),to=new V(x,y,.02);sw[i]={t:0,from,to,sp:3+power*7};turnHand=1-i}
+$('c').addEventListener('pointerdown',e=>{wake();downAt=performance.now();e.preventDefault()});
+$('c').addEventListener('pointerup',e=>{ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),camera);const p=new V;if(!ray.ray.intersectPlane(new THREE.Plane(new V(0,0,1),-.12),p))return;
+  const i=p.x<-.07?0:p.x>.07?1:turnHand;jab(i,clamp(p.x,-.19,.19),clamp(p.y,.75,1.65),clamp((performance.now()-downAt)/600,.25,1))});
+addEventListener('keydown',e=>{if(e.repeat)return;const i={KeyF:0,KeyJ:1}[e.code];if(i===undefined)return;wake();jab(i,(i?1:-1)*.05,1.25+Math.random()*.2,.55)});
+function flat(dt){for(let i=0;i<2;i++){const s=sw[i],p=cur[i];
+    if(s){if(!s.back){t1.subVectors(s.to,p);const l=t1.length(),m=Math.min(1,s.t*14+.25)*s.sp*dt;s.t+=dt;if(l<=m||s.t>.6){p.copy(s.to);s.back=true}else p.addScaledVector(t1,m/l)}
+      else{p.lerp(home[i],1-Math.exp(-13*dt));if(p.distanceTo(home[i])<.12)sw[i]=null}}
+    else{t1.copy(home[i]);t1.y+=Math.sin(clock*3+i*2)*.012;p.lerp(t1,1-Math.exp(-10*dt))}
+    gloves[i].set(p,new Q().setFromEuler(new THREE.Euler(.12,i?.18:-.18,i?-.5:.5)),dt)}}
+
+/* ===== ループ ===== */
+function resize(){if(renderer.xr.isPresenting)return;const a=innerWidth/innerHeight;camera.aspect=a;renderer.setSize(innerWidth,innerHeight);const d=Math.max(2.6,1.6/a);camera.position.set(0,1.5,d);camera.lookAt(0,1.24,0);board.visible=false;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);
+function step(dt,frame){gloves.forEach(g=>g.begin());if(frame&&renderer.xr.isPresenting)xrInput(frame,dt);else flat(dt);
+  gloves.forEach(g=>g.collide(dt));for(let i=0;i<4;i++)swing(dt/4);padTick();tick(dt);drawParts(dt)}
+let last=0;renderer.setAnimationLoop((t,frame)=>{const dt=clamp((t-last)/1000,.004,.05);last=t;if(!window.__manual)step(dt,frame);renderer.render(scene,camera)});
+window.__bag={step,st,game,gloves,render:()=>renderer.render(scene,camera)};
+$('go').onclick=e=>{wake();toggle();e.target.blur()};
+$('reset').onclick=()=>{game.mode='free';zero();st.d.copy(DOWN);st.w.set(0,0,0);st.tw=st.twv=0;show()};
+$('snd').onclick=e=>{soundOn=!soundOn;wake();e.target.textContent='音: '+(soundOn?'オン':'オフ');e.target.setAttribute('aria-pressed',soundOn)};
+
+/* ===== VR / MR ===== */
+async function enter(mode){wake();try{const s=await navigator.xr.requestSession(mode,{requiredFeatures:['local-floor'],optionalFeatures:['hand-tracking']});
+    isAR=mode==='immersive-ar';room.visible=!isAR;placed=false;board.visible=pad3.visible=true;padHeld=true;sw.fill(null);
+    renderer.xr.setReferenceSpaceType('local-floor');renderer.xr.setFoveation(1);
+    s.addEventListener('end',()=>{room.visible=true;room.position.y=0;pad3.visible=false;gloves.forEach(g=>g.on=false);setTimeout(resize,50)});
+    await renderer.xr.setSession(s);base=renderer.xr.getReferenceSpace();base.addEventListener?.('reset',()=>placed=false)
+  }catch(e){$('msg').textContent='VRを始められませんでした（'+e.message+'）'}}
+$('vr').onclick=()=>enter('immersive-vr');$('ar').onclick=()=>enter('immersive-ar');
+pose();resize();show();
+{const ok=m=>navigator.xr?navigator.xr.isSessionSupported(m).catch(()=>false):Promise.resolve(false),[v,a]=await Promise.all([ok('immersive-vr'),ok('immersive-ar')]);
+ $('vr').hidden=!v;$('ar').hidden=!a;$('msg').textContent=v||a?'腕を伸ばしても何にも当たらない広さで。まわりの人・家具・天井に注意。':'クリックで殴る。長押しで強パンチ。F・Jキーで左右。'}
+</script></body></html>
