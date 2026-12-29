@@ -2,7 +2,7 @@
 <html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>夜店ドドンカ</title>
-<meta name="claude:search" content="夏祭りの夜に太鼓を叩くVRリズムゲーム。右から流れる音符に合わせて、面（ドン）と縁（カッ）を叩き分ける。オリジナル曲3つ、難しさ3段階、おてほんと音あわせつき。手持ちの音楽ファイルから譜面を自動で作って曲を追加できる。Meta QuestのWebXR（VR・パススルーMR、素手、コントローラー）とキーボード・タッチに対応。提灯と花火、だいだい色と若竹色の音符。和太鼓、音ゲー、drum rhythm game。">
+<meta name="claude:search" content="夏祭りの夜に太鼓を叩くVRリズムゲーム。右から流れる音符に合わせて、面（ドン）と縁（カッ）を叩き分ける。オリジナル曲3つ、難しさ3段階、おてほんと音あわせつき。手持ちの音楽ファイルや動画（MP4）から譜面を自動で作って曲を追加できる。Meta QuestのWebXR（VR・パススルーMR、素手、コントローラー）とキーボード・タッチに対応。提灯と花火、だいだい色と若竹色の音符。和太鼓、音ゲー、drum rhythm game。">
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:#241748;color:#fff3d6;font:700 16px/1.5 "BIZ UDPGothic","Hiragino Sans",sans-serif}
@@ -29,7 +29,7 @@ header{text-shadow:0 0 6px #1a1036,0 0 3px #1a1036,0 1px 2px #1a1036}
 <button id="ar" class="xr" hidden>自分の部屋で叩く</button>
 <button id="add">曲を追加</button>
 <button id="del" hidden>この曲を消す</button>
-<input id="file" type="file" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac" multiple hidden>
+<input id="file" type="file" accept="audio/*,video/*,.mp3,.m4a,.wav,.ogg,.flac,.mp4,.mov,.webm" multiple hidden>
 <button id="quit" hidden>曲をやめる</button>
 <span class="t"><button id="om" aria-label="判定を早める">−</button><span id="of">タイミング 0ms</span><button id="op" aria-label="判定を遅らせる">＋</button></span>
 </nav>
@@ -137,12 +137,16 @@ async function analyse(buf,tell){
   return{bpm:Math.round(bpm),dur:buf.duration,gain:clamp(.13/rms,.25,1.6),charts,bars:beats.filter((_,k)=>(k-ph+400)%4===0).map(f=>+T(f).toFixed(3))}}
 const BASE=SONGS.length;
 const store=(mode,f)=>new Promise((ok,ng)=>{const o=indexedDB.open('dodonka',1);o.onupgradeneeded=()=>o.result.createObjectStore('songs',{keyPath:'id'});o.onerror=()=>ng(o.error);o.onsuccess=()=>{const t=o.result.transaction('songs',mode),q=f(t.objectStore('songs'));t.oncomplete=()=>{ok(q.result);o.result.close()};t.onerror=t.onabort=()=>{ng(t.error);o.result.close()}}});
+// 動画は映像を捨てて、音だけ（WAV）を保存する
+function keep(f,b){const c=Math.min(2,b.numberOfChannels),n=b.length,size=44+n*c*2;if(!/^video|\.(mp4|mov|webm)$/i.test(f.type+' '+f.name)||f.size<size)return new Blob([f],{type:f.type});
+  const d=new DataView(new ArrayBuffer(size)),w=(o,t)=>[...t].forEach((x,i)=>d.setUint8(o+i,x.charCodeAt(0)));w(0,'RIFF');d.setUint32(4,size-8,true);w(8,'WAVEfmt ');d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,c,true);d.setUint32(24,b.sampleRate,true);d.setUint32(28,b.sampleRate*c*2,true);d.setUint16(32,c*2,true);d.setUint16(34,16,true);w(36,'data');d.setUint32(40,size-44,true);
+  const o=new Int16Array(d.buffer,44);for(let k=0;k<c;k++){const x=b.getChannelData(k);for(let i=0;i<n;i++)o[i*c+k]=Math.max(-1,Math.min(1,x[i]))*32767}return new Blob([d],{type:'audio/wav'})}
 const say=t=>$('msg').textContent=t;let busy=false;
 async function addFiles(files){if(busy||!files.length)return;busy=true;wake();
   for(const f of files){const name=f.name.replace(/\.[^.]+$/,'').slice(0,40);
-    try{if(!ac)throw new Error('音を使えない');say('「'+name+'」を読み込み中…');const buf=await ac.decodeAudioData(await f.arrayBuffer()).catch(()=>{throw new Error('この形式は読めない（MP3・M4A・WAVなどを試して）')});
+    try{if(!ac)throw new Error('音を使えない');say('「'+name+'」を読み込み中…');if(f.size>4e8)throw new Error('ファイルが大きすぎる（400MBまで）');const buf=await ac.decodeAudioData(await f.arrayBuffer()).catch(()=>{throw new Error('音を取り出せなかった（MP3・M4A・MP4・WAVなどを試して）')});
       if(buf.duration>600)throw new Error('10分までの曲にして');if(buf.duration<10)throw new Error('短すぎる（10秒以上）');
-      const a=await analyse(buf,p=>say('「'+name+'」の譜面を作っています… '+p+'%')),song={id:Date.now()+'-'+Math.random().toString(36).slice(2,7),name,blob:new Blob([f],{type:f.type}),...a};let kept=true;
+      const a=await analyse(buf,p=>say('「'+name+'」の譜面を作っています… '+p+'%')),song={id:Date.now()+'-'+Math.random().toString(36).slice(2,7),name,blob:keep(f,buf),...a};let kept=true;
       try{await store('readwrite',s=>s.put(song));navigator.storage?.persist?.().catch(()=>{})}catch{kept=false}
       SONGS.push(song);if(G.state==='song'||G.state==='diff'){G.state='song';G.song=SONGS.length-1}draw();say('「'+name+'」を追加したよ。'+(kept?'':'（保存はできなかったので、閉じると消えます）'))}
     catch(e){say('「'+name+'」を追加できませんでした：'+e.message)}}
